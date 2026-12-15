@@ -98,3 +98,12 @@ def test_owner_creates_agent_and_portfolio(core):
     assert r.status_code == 200 and r.json()["cash"] == "5000.00"
     assert c.get("/v1/me", headers=H(key)).json()["portfolios"][0]["id"] == "deepseek-5k"
     assert len(c.get("/owner/standings", headers=H(OWNER)).json()) == 3
+
+
+def test_dashboard_served_with_strict_headers(core):
+    c = client(core)
+    r = c.get("/dashboard")
+    assert r.status_code == 200 and "Trading Co" in r.text
+    assert "frame-ancestors 'none'" in r.headers["content-security-policy"]
+    assert c.get("/static/dashboard.js").status_code == 200
+    assert c.get("/owner/portfolios/claude-3k/orders", headers=H(OWNER)).json() == []

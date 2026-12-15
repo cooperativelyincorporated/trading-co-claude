@@ -12,7 +12,11 @@ import hmac
 from decimal import Decimal
 from typing import Literal
 
-from fastapi import Depends, FastAPI, Header, HTTPException
+from pathlib import Path
+
+from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from fastapi.responses import FileResponse, RedirectResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from .core import ProposalIn, TradingCore, TradingError, hash_key
@@ -127,6 +131,27 @@ def _bearer(authorization: str | None) -> str:
 # ---------------------------------------------------------------------- app
 def create_app(core: TradingCore) -> FastAPI:
     app = FastAPI(title="Trading Co (Claude build)", version="0.1.0")
+    static_dir = Path(__file__).parent / "static"
+    app.mount("/static", StaticFiles(directory=static_dir), name="static")
+
+    @app.middleware("http")
+    async def security_headers(request: Request, call_next):
+        resp = await call_next(request)
+        resp.headers["Content-Security-Policy"] = (
+            "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
+            "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+        resp.headers["X-Content-Type-Options"] = "nosniff"
+        resp.headers["Referrer-Policy"] = "no-referrer"
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
+
+    @app.get("/", include_in_schema=False)
+    def root():
+        return RedirectResponse("/dashboard")
+
+    @app.get("/dashboard", include_in_schema=False)
+    def dashboard():
+        return FileResponse(static_dir / "dashboard.html")
 
     def agent_auth(authorization: str | None = Header(default=None)) -> str:
         agent = core.authenticate(_bearer(authorization))
@@ -235,6 +260,11 @@ def create_app(core: TradingCore) -> FastAPI:
     @app.get("/owner/portfolios/{portfolio_id}")
     def owner_portfolio(portfolio_id: str, _: str = Depends(owner_auth)):
         return guard(core.portfolio_view, portfolio_id)
+
+    @app.get("/owner/portfolios/{portfolio_id}/orders")
+    def owner_orders(portfolio_id: str, _: str = Depends(owner_auth)):
+        guard(core.portfolio_view, portfolio_id)
+        return [order_view(o) for o in core.orders_for(portfolio_id)]
 
     @app.post("/owner/portfolios/{portfolio_id}/mode")
     def set_mode(portfolio_id: str, body: ModeBody, _: str = Depends(owner_auth)):

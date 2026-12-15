@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Trading Co</title>
+<link rel="stylesheet" href="/static/dashboard.css">
+<link rel="icon" href="data:,">
+</head>
+<body>
+<header>
+  <h1>Trading Co</h1>
+  <div id="status" class="pill">not signed in</div>
+  <button id="killAll" class="danger" hidden>Stop all trading</button>
+</header>
+
+<section id="signin">
+  <h2>Owner sign-in</h2>
+  <p>Paste your owner token. It stays in this browser tab only.</p>
+  <form id="signinForm">
+    <input id="token" type="password" autocomplete="off" placeholder="tco_..." required>
+    <button type="submit">Sign in</button>
+  </form>
+</section>
+
+<main id="app" hidden>
+  <nav>
+    <button data-tab="approvals" class="on">Approvals <span id="approvalCount" class="count"></span></button>
+    <button data-tab="standings">Standings</button>
+    <button data-tab="portfolio">Portfolio</button>
+    <button data-tab="halts">Kill switches</button>
+    <button data-tab="activity">Activity</button>
+  </nav>
+
+  <section id="tab-approvals">
+    <h2>Waiting for your decision</h2>
+    <p class="hint">These come from portfolios in Assisted mode. The risk check runs again with a fresh price when you approve.</p>
+    <div id="approvals"></div>
+  </section>
+
+  <section id="tab-standings" hidden>
+    <h2>Standings</h2>
+    <p class="hint">Net of trading costs. Sorted by return.</p>
+    <div class="scroll"><table id="standings"></table></div>
+  </section>
+
+  <section id="tab-portfolio" hidden>
+    <h2>Portfolio</h2>
+    <select id="portfolioPick"></select>
+    <div id="portfolio"></div>
+  </section>
+
+  <section id="tab-halts" hidden>
+    <h2>Kill switches</h2>
+    <form id="haltForm" class="row">
+      <select id="haltScope">
+        <option value="global">Everything</option>
+        <option value="broker">One broker</option>
+        <option value="agent">One agent</option>
+        <option value="portfolio">One portfolio</option>
+      </select>
+      <input id="haltTarget" placeholder="name (e.g. grok)">
+      <input id="haltReason" placeholder="reason">
+      <button class="danger" type="submit">Stop</button>
+    </form>
+    <div id="halts"></div>
+  </section>
+
+  <section id="tab-activity" hidden>
+    <h2>Recent activity</h2>
+    <div class="scroll"><table id="activity"></table></div>
+  </section>
+</main>
+
+<template id="approvalCard">
+  <div class="card">
+    <div class="head"><b class="what"></b><span class="who"></span></div>
+    <p class="thesis"></p>
+    <ul class="facts"></ul>
+    <details><summary>Risk checks</summary><ul class="checks"></ul></details>
+    <div class="row">
+      <label>Shares <input class="qty" type="number" min="1" step="1"></label>
+      <input class="note" placeholder="note (optional)">
+      <button class="approve">Approve</button>
+      <button class="decline secondary">Decline</button>
+    </div>
+    <p class="msg"></p>
+  </div>
+</template>
+
+<script src="/static/dashboard.js"></script>
+</body>
+</html>

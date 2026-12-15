@@ -94,7 +94,7 @@ with an optional smaller `qty`, or decline); halts; reconcile; standings; audit.
 ## Status
 
 - [x] Step 1: core, risk engine, simulator broker, REST API, agent keys, tests
-- [ ] Step 2: Alpaca market data, Alpaca paper adapter, background reconciler
+- [x] Step 2: Alpaca market data, Alpaca paper adapter, background reconciler (tested against a fake Alpaca; live paper smoke test pending)
 - [ ] Step 3: dashboard and Assisted approval screen
 - [ ] Step 4: MCP connector and relay inbox; onboarding prompts for each agent
 - [ ] Step 5: Interactive Brokers paper adapter

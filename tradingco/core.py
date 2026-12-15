@@ -541,7 +541,8 @@ class TradingCore:
             o = s.get(Order, order_id)
             before = (o.status, o.filled_qty)
             if state is None:
-                if was_unknown or o.status == OrderStatus.NEW:
+                age = (self.now() - o.created_at).total_seconds()
+                if (was_unknown or o.status == OrderStatus.NEW) and age >= self.settings.unknown_order_grace_seconds:
                     # The broker never received it: nothing was placed.
                     self._finish(o, OrderStatus.REJECTED, "broker has no record of this order")
                     self._audit(s, "system", "order_not_at_broker", portfolio_id=o.portfolio_id, ref=cid)

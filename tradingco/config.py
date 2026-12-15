@@ -27,6 +27,9 @@ class Settings:
     max_quote_age_seconds: int = 15
     # How long an assisted proposal waits for the owner before it expires.
     approval_ttl_seconds: int = 900
+    # After a submit timeout, how long to keep looking for the order at the
+    # broker before concluding it never arrived (brokers can lag).
+    unknown_order_grace_seconds: int = 60
     extra: dict = field(default_factory=dict)
 
     @classmethod
@@ -38,4 +41,5 @@ class Settings:
             live_auto_unlocked=_bool("TC_LIVE_AUTO_UNLOCKED"),
             max_quote_age_seconds=int(os.environ.get("TC_MAX_QUOTE_AGE_SECONDS", "15")),
             approval_ttl_seconds=int(os.environ.get("TC_APPROVAL_TTL_SECONDS", "900")),
+            unknown_order_grace_seconds=int(os.environ.get("TC_UNKNOWN_ORDER_GRACE_SECONDS", "60")),
         )

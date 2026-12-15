@@ -1,17 +1,68 @@
-"""Wire the core together from environment settings."""
+"""Wire the core together from environment settings.
+
+TC_ALPACA_PAPER_KEY_FILE   root-only file with the Alpaca PAPER key id and secret.
+                           Enables real quotes, the broker clock and the
+                           alpaca_paper broker. Without it the server runs on
+                           the simulator with no market data (every entry is
+                           refused, which is the safe default).
+TC_ALPACA_FEED             iex (default, free) or sip.
+TC_ALPACA_LIVE_KEY_FILE    only read when TC_LIVE_UNLOCKED=true.
+"""
 
 from __future__ import annotations
+
+import logging
+import os
+import threading
 
 from .brokers import SimulatorBroker
 from .config import Settings
 from .core import TradingCore
-from .marketdata import StaticMarketData
+from .marketdata import SimpleNYSEClock, StaticMarketData
+
+log = logging.getLogger("tradingco")
 
 
 def build_core(settings: Settings | None = None) -> TradingCore:
     settings = settings or Settings.from_env()
-    # Step 1: simulator only. Step 2 adds Alpaca market data and the Alpaca
-    # paper broker; live brokers are only registered when TC_LIVE_UNLOCKED.
     market = StaticMarketData()
-    brokers = {"sim": SimulatorBroker(market)}
-    return TradingCore(settings, market, brokers)
+    clock = SimpleNYSEClock()
+    brokers: dict = {}
+
+    paper_file = os.environ.get("TC_ALPACA_PAPER_KEY_FILE")
+    if paper_file:
+        from .brokers.alpaca import AlpacaBroker, AlpacaClock, AlpacaCredentials, AlpacaMarketData
+
+        creds = AlpacaCredentials.from_file(paper_file)
+        market = AlpacaMarketData(creds, feed=os.environ.get("TC_ALPACA_FEED", "iex"))
+        clock = AlpacaClock(creds)
+        brokers["alpaca_paper"] = AlpacaBroker(creds, live=False)
+        log.info("Alpaca paper enabled")
+
+    live_file = os.environ.get("TC_ALPACA_LIVE_KEY_FILE")
+    if settings.live_unlocked and live_file:
+        from .brokers.alpaca import AlpacaBroker, AlpacaCredentials
+
+        brokers["alpaca_live"] = AlpacaBroker(AlpacaCredentials.from_file(live_file), live=True)
+        log.warning("Alpaca LIVE broker registered")
+
+    brokers["sim"] = SimulatorBroker(market)
+    return TradingCore(settings, market, brokers, clock=clock)
+
+
+def start_background(core: TradingCore, every_seconds: float = 15.0) -> threading.Event:
+    """Reconcile orders with brokers and let the simulator fill resting orders."""
+    stop = threading.Event()
+
+    def loop():
+        while not stop.wait(every_seconds):
+            try:
+                for b in core.brokers.values():
+                    if isinstance(b, SimulatorBroker):
+                        b.step()
+                core.reconcile()
+            except Exception:  # keep running; errors are logged
+                log.exception("background reconcile failed")
+
+    threading.Thread(target=loop, name="reconciler", daemon=True).start()
+    return stop

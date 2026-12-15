@@ -41,7 +41,9 @@ def main() -> None:
         import uvicorn
 
         from .api import create_app
+        from .server import start_background
 
+        start_background(core)
         uvicorn.run(create_app(core), host=args.host, port=args.port)
 
 

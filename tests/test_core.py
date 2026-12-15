@@ -249,10 +249,13 @@ def test_timeout_after_broker_recorded_is_reconciled_once(core, sim):
     assert view(core)["positions"][0]["qty"] == "5"
 
 
-def test_timeout_before_broker_recorded_releases_cash(core, sim):
+def test_timeout_before_broker_recorded_releases_cash(core, sim, now):
     sim.timeout_next_submit = "before"
     core.submit_proposal("claude", buy(qty="5"))
     assert view(core)["cash_available"] != "3000.00"
+    core.reconcile()  # too soon to give up: the broker may just be slow
+    assert core.orders_for("claude-3k")[0].status == OrderStatus.UNKNOWN
+    now.advance(seconds=61)
     core.reconcile()
     order = core.orders_for("claude-3k")[0]
     assert order.status == OrderStatus.REJECTED

@@ -158,6 +158,37 @@ async function loadPortfolio() {
 
 function rowOf(cells, tag = "td") { const tr = el("tr"); for (const c of cells) tr.append(el(tag, c)); return tr; }
 
+// --------------------------------------------------------------- relay
+let agentList = [];
+async function loadRelay() {
+  if (!agentList.length) {
+    agentList = await api("/owner/agents");
+    const a = $("#relayAgent"); a.replaceChildren();
+    for (const x of agentList) a.append(new Option(x.agent_id, x.agent_id));
+    fillRelayPortfolios();
+  }
+}
+function fillRelayPortfolios() {
+  const agent = agentList.find(x => x.agent_id === $("#relayAgent").value);
+  const p = $("#relayPortfolio"); p.replaceChildren();
+  for (const id of (agent ? agent.portfolios : [])) p.append(new Option(id, id));
+}
+$("#relayAgent").addEventListener("change", fillRelayPortfolios);
+$("#relayForm").addEventListener("submit", async e => {
+  e.preventDefault();
+  const box = $("#relayResult"); box.replaceChildren();
+  try {
+    const results = await api("/owner/relay", { method: "POST", body: {
+      agent_id: $("#relayAgent").value, default_portfolio_id: $("#relayPortfolio").value, text: $("#relayText").value } });
+    for (const r of results) {
+      if (r.error) { box.append(el("p", "Skipped: " + r.error, "fail")); continue; }
+      const ok = r.status === "approved" || r.status === "pending_approval" || r.status === "hold";
+      box.append(el("p", `${r.action} ${r.qty || ""} ${r.symbol || ""} → ${r.status}${ok ? "" : ": " + failures(r)}`, ok ? "ok" : "fail"));
+    }
+    $("#relayText").value = "";
+  } catch (err) { box.append(el("p", err.message, "fail")); }
+});
+
 // --------------------------------------------------------------- halts
 async function loadHalts() {
   const halts = await api("/owner/halts");
@@ -212,6 +243,7 @@ async function refresh() {
     if (tab === "standings") await loadStandings();
     if (tab === "portfolio") await loadPortfolio();
     if (tab === "halts") await loadHalts();
+    if (tab === "relay") await loadRelay();
     if (tab === "activity") await loadActivity();
   } catch (e) { console.warn(e); }
 }

@@ -28,6 +28,7 @@
     <button data-tab="approvals" class="on">Approvals <span id="approvalCount" class="count"></span></button>
     <button data-tab="standings">Standings</button>
     <button data-tab="portfolio">Portfolio</button>
+    <button data-tab="relay">Relay inbox</button>
     <button data-tab="halts">Kill switches</button>
     <button data-tab="activity">Activity</button>
   </nav>
@@ -48,6 +49,20 @@
     <h2>Portfolio</h2>
     <select id="portfolioPick"></select>
     <div id="portfolio"></div>
+  </section>
+
+  <section id="tab-relay" hidden>
+    <h2>Relay inbox</h2>
+    <p class="hint">For agents that only work in a chat window. Paste their whole reply; any JSON proposal in it is checked and submitted as that agent, through the same risk checks.</p>
+    <form id="relayForm">
+      <div class="row">
+        <select id="relayAgent" required></select>
+        <select id="relayPortfolio"></select>
+      </div>
+      <textarea id="relayText" rows="8" placeholder='Paste the reply, e.g. {"action":"BUY","symbol":"MSFT","qty":1,"target_price":425,"thesis":"..."}' required></textarea>
+      <div class="row"><button type="submit">Submit as this agent</button></div>
+    </form>
+    <div id="relayResult"></div>
   </section>
 
   <section id="tab-halts" hidden>

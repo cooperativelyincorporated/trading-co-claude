@@ -96,6 +96,6 @@ with an optional smaller `qty`, or decline); halts; reconcile; standings; audit.
 - [x] Step 1: core, risk engine, simulator broker, REST API, agent keys, tests
 - [x] Step 2: Alpaca market data, Alpaca paper adapter, background reconciler (tested against a fake Alpaca; live paper smoke test pending)
 - [x] Step 3: dashboard and Assisted approval screen (`python scripts/demo_server.py` for a local demo)
-- [ ] Step 4: MCP connector and relay inbox; onboarding prompts for each agent
+- [x] Step 4: MCP connector (`/mcp`), relay inbox, onboarding prompts (`docs/AGENT_ONBOARDING.md`)
 - [ ] Step 5: Interactive Brokers paper adapter
 - [ ] Step 6: Docker deploy to Contabo (private, over Tailscale)

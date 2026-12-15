@@ -701,6 +701,10 @@ class TradingCore:
                 },
             }
 
+    def agent_ids(self) -> list[str]:
+        with self.Session() as s:
+            return list(s.scalars(select(Agent.id).order_by(Agent.id)))
+
     def portfolios_for(self, agent_id: str | None = None) -> list[str]:
         with self.Session() as s:
             q = select(Portfolio.id)

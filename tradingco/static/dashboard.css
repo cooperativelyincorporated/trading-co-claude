@@ -29,3 +29,4 @@ th { color:var(--dim); font-weight:500; }
 td.num, th.num { text-align:right; }
 .pos { color:var(--good); } .neg { color:var(--bad); }
 .msg { color:var(--dim); margin:4px 0 0; min-height:1em; }
+textarea { width:100%; background:var(--panel); color:var(--text); border:1px solid var(--line); border-radius:8px; padding:8px; font:13px/1.4 ui-monospace,monospace; }

@@ -68,6 +68,12 @@ class ApproveBody(BaseModel):
     note: str = ""
 
 
+class RelayBody(BaseModel):
+    agent_id: str
+    text: str = Field(max_length=20000)
+    default_portfolio_id: str | None = None
+
+
 class HaltBody(BaseModel):
     scope: Literal["global", "broker", "agent", "portfolio"]
     target: str = "*"
@@ -284,6 +290,38 @@ def create_app(core: TradingCore) -> FastAPI:
     def decline(proposal_id: int, body: ApproveBody, _: str = Depends(owner_auth)):
         return proposal_view(guard(core.decline, proposal_id, body.note))
 
+    @app.post("/owner/relay")
+    def relay(body: RelayBody, _: str = Depends(owner_auth)):
+        """Submit proposals pasted from a chat-only agent, as that agent."""
+        from .relay import extract_blocks
+
+        blocks = extract_blocks(body.text)
+        if not blocks:
+            raise HTTPException(400, "no JSON proposal found in the text")
+        results = []
+        for b in blocks:
+            claimed = b.pop("agent_id", None)
+            if claimed and str(claimed).lower() != body.agent_id:
+                results.append({"error": f"block is signed by {claimed}, not {body.agent_id}; skipped"})
+                continue
+            b.setdefault("portfolio_id", body.default_portfolio_id)
+            if not b.get("portfolio_id"):
+                results.append({"error": "no portfolio_id in the block and no default chosen"})
+                continue
+            for k in ("qty", "limit_price", "target_price", "stop_price", "confidence"):
+                if b.get(k) is not None:
+                    b[k] = Decimal(str(b[k]))
+            try:
+                prop = core.submit_proposal(body.agent_id, ProposalIn(**b))
+                results.append(proposal_view(prop))
+            except (TradingError, TypeError, ValueError) as exc:
+                results.append({"error": str(exc)})
+        return results
+
+    @app.get("/owner/agents")
+    def agents(_: str = Depends(owner_auth)):
+        return [{"agent_id": a, "portfolios": core.portfolios_for(a)} for a in core.agent_ids()]
+
     @app.get("/owner/halts")
     def halts(_: str = Depends(owner_auth)):
         return core.list_halts()
@@ -314,4 +352,7 @@ def create_app(core: TradingCore) -> FastAPI:
     def audit(limit: int = 200, portfolio_id: str | None = None, _: str = Depends(owner_auth)):
         return core.audit_log(limit=min(limit, 1000), portfolio_id=portfolio_id)
 
+    from .mcp import build_router
+
+    app.include_router(build_router(core))
     return app

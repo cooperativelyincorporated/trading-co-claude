@@ -72,8 +72,19 @@ class AlpacaCredentials:
         key = _first(pairs, "APCA_API_KEY_ID", "ALPACA_API_KEY", "ALPACA_KEY_ID", "API_KEY", "KEY_ID", "KEY")
         sec = _first(pairs, "APCA_API_SECRET_KEY", "ALPACA_SECRET_KEY", "ALPACA_API_SECRET",
                      "SECRET_KEY", "API_SECRET", "SECRET")
-        if not (key and sec) and len(bare) >= 2:
-            key, sec = bare[0], bare[1]
+        if not (key and sec):
+            # Labels on their own lines ("Key" then the value on the next line),
+            # or two bare lines (id, secret). Label words are never taken as values.
+            labels = {"alpaca", "paper", "key", "api key", "key id", "api key id", "secret", "secret key",
+                      "api secret", "endpoint"}
+            values = [b for b in bare if b.lower().rstrip(":") not in labels and "://" not in b]
+            ids = [v for v in values if v.upper().startswith(("PK", "AK", "CK"))]
+            if ids:
+                key = ids[0]
+                after = values[values.index(key) + 1:]
+                sec = next((v for v in after if v not in ids), None)
+            elif len(values) >= 2:
+                key, sec = values[0], values[1]
         return cls(key or "", sec or "")
 
 

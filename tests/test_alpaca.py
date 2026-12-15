@@ -153,6 +153,9 @@ def test_credentials_file_formats(tmp_path):
     p.write_text("PK3\ns3\n")
     assert AlpacaCredentials.from_file(p).secret == "s3"
     assert "s3" not in repr(AlpacaCredentials.from_file(p))
+    p.write_text("Alpaca\nKey\nPK4XYZ\nSecret\nsecret4\nhttps://paper-api.alpaca.markets\n")
+    c = AlpacaCredentials.from_file(p)
+    assert (c.key_id, c.secret) == ("PK4XYZ", "secret4")
 
 
 def test_nanosecond_timestamps():

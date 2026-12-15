@@ -1,0 +1,17 @@
+# Trading Co (Claude build) on the VPS.
+# Listens on 127.0.0.1 only. Reach it privately with Tailscale:
+#   tailscale serve --bg --https=8444 http://127.0.0.1:8930
+services:
+  tradingco:
+    build: ..
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8930:8930"
+    env_file: /etc/trading-co-claude/tradingco.env
+    volumes:
+      - /var/lib/trading-co-claude:/data
+      - /etc/trading-co-claude/alpaca-paper.txt:/run/secrets/alpaca-paper.txt:ro
+    read_only: true
+    tmpfs: [/tmp]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 512m

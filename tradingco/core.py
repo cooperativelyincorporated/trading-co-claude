@@ -10,14 +10,16 @@ Only broker-confirmed fills move cash or positions. "Submitted" is never a fill.
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import secrets
+import threading
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Callable
 
-from sqlalchemy import create_engine, func, select
+from sqlalchemy import create_engine, event, func, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from .brokers.base import Broker, BrokerError, BrokerFill, BrokerTimeout, OrderRequest
@@ -46,6 +48,33 @@ from .risk import RiskDecision, RiskInput, RiskLimits, evaluate
 
 TERMINAL_ORDER = {OrderStatus.FILLED, OrderStatus.CANCELED, OrderStatus.REJECTED, OrderStatus.EXPIRED}
 HALT_SCOPES = {"global", "broker", "agent", "portfolio"}
+
+
+def _serialized(fn):
+    """Run ledger-changing operations one at a time within this process."""
+
+    @functools.wraps(fn)
+    def wrapper(self, *a, **kw):
+        with self._lock:
+            return fn(self, *a, **kw)
+
+    return wrapper
+
+
+def make_engine(url: str):
+    if url.startswith("sqlite"):
+        engine = create_engine(url, future=True, connect_args={"check_same_thread": False, "timeout": 30})
+
+        @event.listens_for(engine, "connect")
+        def _pragmas(conn, _):
+            cur = conn.cursor()
+            cur.execute("PRAGMA journal_mode=WAL")
+            cur.execute("PRAGMA synchronous=FULL")
+            cur.execute("PRAGMA foreign_keys=ON")
+            cur.close()
+
+        return engine
+    return create_engine(url, future=True, pool_pre_ping=True)
 
 
 class TradingError(Exception):
@@ -92,7 +121,8 @@ class TradingCore:
         self.clock = clock or SimpleNYSEClock()
         self.costs = costs or CostModel()
         self.now = now or (lambda: datetime.now(timezone.utc))
-        self.engine = engine or create_engine(settings.database_url, future=True)
+        self._lock = threading.RLock()
+        self.engine = engine or make_engine(settings.database_url)
         Base.metadata.create_all(self.engine)
         self.Session = sessionmaker(self.engine, expire_on_commit=False, future=True)
 
@@ -223,6 +253,7 @@ class TradingCore:
         return tuple(out)
 
     # -------------------------------------------------------------- proposals
+    @_serialized
     def submit_proposal(self, agent_id: str, pin: ProposalIn) -> Proposal:
         action = (pin.action or "").upper()
         if action not in {"BUY", "SELL", "HOLD"}:
@@ -308,6 +339,7 @@ class TradingCore:
         with self.Session() as s:
             return s.get(Proposal, prop.id)
 
+    @_serialized
     def approve(self, proposal_id: int, qty: Decimal | None = None, note: str = "") -> Proposal:
         """Owner approves an assisted proposal. Risk is re-checked with a fresh quote."""
         with self.Session.begin() as s:
@@ -349,6 +381,7 @@ class TradingCore:
         with self.Session() as s:
             return s.get(Proposal, proposal_id)
 
+    @_serialized
     def decline(self, proposal_id: int, note: str = "") -> Proposal:
         with self.Session.begin() as s:
             prop = self._proposal(s, proposal_id)
@@ -360,6 +393,7 @@ class TradingCore:
             self._audit(s, "owner", "proposal_declined", portfolio_id=prop.portfolio_id, ref=str(prop.id))
             return prop
 
+    @_serialized
     def expire_stale(self) -> int:
         n = 0
         with self.Session.begin() as s:
@@ -496,6 +530,7 @@ class TradingCore:
                         ref=o.client_order_id, data={"broker_order_id": state.broker_order_id})
         self._sync_order(order_id)
 
+    @_serialized
     def cancel_order(self, actor: str, order_id: int) -> Order:
         with self.Session() as s:
             o = s.get(Order, order_id)
@@ -516,6 +551,7 @@ class TradingCore:
         with self.Session() as s:
             return s.get(Order, order_id)
 
+    @_serialized
     def reconcile(self) -> dict:
         """Bring every open order in line with what the broker says.
 

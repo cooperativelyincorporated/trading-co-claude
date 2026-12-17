@@ -429,7 +429,7 @@ class TradingCore:
         open_syms |= {o.symbol for o in self._open_orders(s, p.id) if o.side == "buy"}
         since = now - timedelta(seconds=60)
         recent = s.scalar(select(func.count(Order.id)).where(
-            Order.agent_id == prop.agent_id, Order.created_at >= since)) or 0
+            Order.portfolio_id == p.id, Order.created_at >= since)) or 0
         limits = RiskLimits(
             max_position_pct=p.max_position_pct,
             max_open_positions=p.max_open_positions,

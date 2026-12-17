@@ -11,14 +11,16 @@ Strategy (deliberately simple and explainable, 5-minute bars):
           than 3 ATR above SMA20, at most one entry per symbol per day
   stop    entry - 1.5 ATR        target  entry + 2.5 ATR
   exit    target or stop hit, close falls below SMA20, or 10 min before close
-  size    risk 1% of equity to the stop, capped by the position limit and cash
+  size    risk 1% of equity to the stop, capped by the position limit and cash;
+          at most 5 holdings and always 25% of equity kept in cash
+  churn   the "trend broke" exit waits 30 minutes after entry
 """
 
 from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
-from datetime import datetime, time
+from datetime import datetime, time, timedelta
 from decimal import ROUND_DOWN, Decimal
 
 from .core import ProposalIn, TradingCore
@@ -40,6 +42,9 @@ class StrategyConfig:
     target_atr: Decimal = Decimal("2.5")
     max_stretch_atr: Decimal = Decimal("3")
     portfolios: tuple[str, ...] | None = None  # default: all of the agent's portfolios
+    min_cash_pct: Decimal = Decimal("25")  # never invest the last 25% of equity
+    max_positions: int = 5  # fewer than the portfolio limit: the watchlist is closely related
+    min_hold_minutes: int = 30  # don't exit on "trend broke" sooner than this (stop/target still apply)
 
 
 @dataclass
@@ -113,7 +118,7 @@ class StrategyRunner:
                 reason = f"target {entry.target_price} reached (bid {q.bid})"
             elif entry is not None and entry.stop_price and q.bid <= entry.stop_price:
                 reason = f"stop {entry.stop_price} hit (bid {q.bid})"
-            else:
+            elif entry is None or now - entry.created_at >= timedelta(minutes=self.cfg.min_hold_minutes):
                 bars = self._bars(sym)
                 if len(bars) >= 20 and bars[-1]["c"] < sma([b["c"] for b in bars], 20):
                     reason = "trend broke: price closed below its 20-bar average"
@@ -125,7 +130,8 @@ class StrategyRunner:
         view = self.core.portfolio_view(pid)
         held = {p["symbol"] for p in view["positions"]}
         lim = view["limits"]
-        if len(held) >= lim["max_open_positions"]:
+        max_pos = min(lim["max_open_positions"], self.cfg.max_positions)
+        if len(held) >= max_pos:
             return []
         traded_today = self._symbols_bought_today(pid, now)
         out = []
@@ -145,7 +151,8 @@ class StrategyRunner:
             equity = Decimal(view["equity"])
             by_risk = equity * self.cfg.risk_per_trade_pct / 100 / (q.ask - stop)
             by_cap = equity * Decimal(lim["max_position_pct"]) / 100 * Decimal("0.97") / q.ask
-            by_cash = Decimal(view["cash_available"]) * Decimal("0.97") / q.ask
+            spendable = Decimal(view["cash_available"]) - equity * self.cfg.min_cash_pct / 100
+            by_cash = spendable / q.ask
             qty = min(by_risk, by_cap, by_cash).to_integral_value(rounding=ROUND_DOWN)
             if qty < 1:
                 continue
@@ -157,7 +164,7 @@ class StrategyRunner:
                 confidence=Decimal("0.55"), thesis=thesis,
                 idempotency_key=f"{pid}-{sym}-{now.astimezone(NY):%Y%m%d}-buy"))
             out.append(_summ(prop))
-            if len(held) + sum(1 for x in out if x["status"] == "approved") >= lim["max_open_positions"]:
+            if len(held) + sum(1 for x in out if x["status"] == "approved") >= max_pos:
                 break
         return out
 

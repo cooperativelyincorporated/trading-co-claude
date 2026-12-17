@@ -90,3 +90,34 @@ def test_halt_stops_strategy():
     assert c.portfolio_view("claude-5k")["positions"] == []
     c.resume("agent", "claude")
     assert any(a["status"] == ProposalStatus.APPROVED.value for a in r.run_once().actions)
+
+
+def test_cash_buffer_position_cap_and_separate_rate_limits():
+    now = FakeNow(OPEN_TIME)
+    m = BarMarket(now)
+    syms = ["S%d" % i for i in range(8)]
+    for s_ in syms:
+        m.set_trend(s_, "100", "0.1")
+    sim = SimulatorBroker(m, now=now)
+    c = make_core(m, sim, now)
+    c.create_agent("claude", "Claude")
+    c.create_portfolio("claude-100k", "claude", "100000")
+    c.create_portfolio("claude-5k", "claude", "5000")
+    r = StrategyRunner(c, StrategyConfig(watchlist=tuple(syms)))
+    r.run_once()
+    for pid in ("claude-100k", "claude-5k"):
+        v = c.portfolio_view(pid)
+        assert 0 < len(v["positions"]) <= 5
+        assert Decimal(v["cash"]) >= Decimal(v["equity"]) * Decimal("0.24")
+
+
+def test_min_hold_before_trend_exit():
+    c, m, now, r = setup()
+    r.run_once()
+    m.set_trend("AAPL", "200", "-0.05")  # trend breaks, but above the stop
+    now.advance(minutes=5)
+    m.set("AAPL", "198.60", "198.62", at=now())
+    assert not any(a["action"] == "SELL" for a in r.run_once().actions)
+    now.advance(minutes=30)
+    m.set("AAPL", "198.60", "198.62", at=now())
+    assert any(a["action"] == "SELL" for a in r.run_once().actions)

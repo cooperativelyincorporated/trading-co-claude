@@ -334,3 +334,43 @@ def test_standings_and_audit(core, market, now):
     assert rows["muse-3k"]["net_pnl"] == "0.00"
     kinds = [e["kind"] for e in core.audit_log()]
     assert "fill" in kinds and "order_submitted" in kinds
+
+
+def test_sim_ids_survive_restart(core, market, now):
+    from tradingco.brokers import SimulatorBroker
+    core.submit_proposal("claude", buy(qty="2", target="230"))
+    core.brokers["sim"] = SimulatorBroker(market, now=now)  # simulate a restart
+    core.submit_proposal("claude", sell(qty="2"))
+    assert view(core)["positions"] == []
+    assert len(core.fills_for("claude-3k")) == 2
+
+
+def test_rejected_idempotency_key_can_be_retried(core):
+    core.halt("agent", "claude")
+    p1 = core.submit_proposal("claude", buy(idempotency_key="k"))
+    assert p1.status == ProposalStatus.REJECTED
+    core.resume("agent", "claude")
+    p2 = core.submit_proposal("claude", buy(idempotency_key="k"))
+    assert p2.id != p1.id and p2.status == ProposalStatus.APPROVED
+    assert core.submit_proposal("claude", buy(idempotency_key="k")).id == p2.id
+
+
+def test_unrecorded_fill_is_a_mismatch(core, sim):
+    from tradingco.brokers.base import OrderState
+    sim.hold_fills = True
+    core.submit_proposal("claude", buy(qty="2", target="230"))
+    order = core.orders_for("claude-3k")[0]
+    real = sim.get_order
+    sim.get_order = lambda cid: OrderState(cid, "x", OrderStatus.FILLED, Decimal("2"))
+    sim.fills = lambda cid: []
+    core.reconcile()
+    o = core.get_order(order.id)
+    assert o.status == OrderStatus.UNKNOWN and "mismatch" in o.status_detail
+    assert any(h["scope"] == "portfolio" for h in core.list_halts())
+    sim.get_order = real
+
+
+def test_void_lost_order(core):
+    core.submit_proposal("claude", buy(qty="2", target="230"))
+    o = core.void_lost_order(core.orders_for("claude-3k")[0].id, "test")
+    assert o.status == OrderStatus.CANCELED and "voided" in o.status_detail

@@ -269,7 +269,12 @@ class TradingCore:
                 prior = s.scalar(select(Proposal).where(
                     Proposal.agent_id == agent_id, Proposal.idempotency_key == pin.idempotency_key))
                 if prior is not None:
-                    return prior
+                    if prior.status not in (ProposalStatus.REJECTED, ProposalStatus.EXPIRED,
+                                            ProposalStatus.DECLINED):
+                        return prior
+                    # A refused attempt doesn't block a fresh, re-checked one.
+                    prior.idempotency_key = f"{pin.idempotency_key[:60]}#retired-{prior.id}"
+                    s.flush()
 
             symbol = (pin.symbol or "").upper().strip() or None
             prop = Proposal(
@@ -587,6 +592,17 @@ class TradingCore:
             for f in fills:
                 self._apply_fill(s, o, f)
             st = OrderStatus(state.status)
+            if state.filled_qty > o.filled_qty:
+                # The broker reports more filled than we could record: never
+                # treat that as a normal fill. Stop the portfolio for review.
+                self._audit(s, "system", "fill_mismatch", portfolio_id=o.portfolio_id, ref=cid,
+                            data={"broker_filled": str(state.filled_qty), "recorded": str(o.filled_qty)})
+                self.halt_in_session(s, "portfolio", o.portfolio_id,
+                                     f"order {cid}: broker filled {state.filled_qty}, recorded {o.filled_qty}")
+                o.status = OrderStatus.UNKNOWN.value
+                o.status_detail = "fill mismatch; needs review"
+                o.updated_at = self.now()
+                return 1
             if st in TERMINAL_ORDER:
                 self._finish(o, st, state.detail or None)
             elif o.filled_qty > 0:
@@ -606,6 +622,9 @@ class TradingCore:
     def _apply_fill(self, s: Session, o: Order, f: BrokerFill) -> None:
         exists = s.scalar(select(Fill).where(Fill.broker == o.broker, Fill.broker_fill_id == f.broker_fill_id))
         if exists is not None:
+            if exists.order_id != o.id:
+                self._audit(s, "system", "fill_id_collision", portfolio_id=o.portfolio_id,
+                            ref=o.client_order_id, data={"broker_fill_id": f.broker_fill_id})
             return  # idempotent: each execution is counted exactly once
         remaining = o.qty - o.filled_qty
         if f.qty <= 0 or f.qty > remaining:
@@ -660,6 +679,23 @@ class TradingCore:
         self._audit(s, "system", "fill", portfolio_id=p.id, ref=o.client_order_id,
                     data={"qty": str(f.qty), "price": str(f.price), "fees": str(f.fees),
                           "realized": str(realized)})
+
+    @_serialized
+    def void_lost_order(self, order_id: int, note: str) -> Order:
+        """Owner repair: an order whose fills were lost (the position stays as booked).
+
+        Marks it canceled with a note so it no longer looks filled. Positions
+        and cash are not changed; sell any leftover position with a normal order.
+        """
+        with self.Session.begin() as s:
+            o = s.get(Order, order_id)
+            if o is None:
+                raise TradingError("no such order")
+            before = {"status": str(o.status), "filled_qty": str(o.filled_qty)}
+            self._finish(o, OrderStatus.CANCELED, f"voided by owner: {note}")
+            self._audit(s, "owner", "order_voided", portfolio_id=o.portfolio_id, ref=o.client_order_id,
+                        data={"before": before, "note": note})
+            return o
 
     def halt_in_session(self, s: Session, scope: str, target: str, reason: str) -> None:
         if s.scalar(select(Halt).where(Halt.scope == scope, Halt.target == target)) is None:

@@ -7,7 +7,6 @@ separate. Test hooks let us force partial fills, rejections and timeouts.
 
 from __future__ import annotations
 
-import itertools
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -47,7 +46,6 @@ class SimulatorBroker:
         self.costs = costs or CostModel()
         self.now = now or (lambda: datetime.now(timezone.utc))
         self._orders: dict[str, _SimOrder] = {}
-        self._ids = itertools.count(1)
         # Test hooks.
         self.partial_fill_fraction: Decimal | None = None  # e.g. Decimal("0.5")
         self.timeout_next_submit: str | None = None  # "before" or "after" recording
@@ -64,7 +62,9 @@ class SimulatorBroker:
         if self.timeout_next_submit == "before":
             self.timeout_next_submit = None
             raise BrokerTimeout("simulated timeout before the broker recorded the order")
-        o = _SimOrder(req=req, broker_order_id=f"sim-{next(self._ids)}")
+        # Derived from the client order id (unique in our database), so ids and
+        # fill ids never repeat across restarts.
+        o = _SimOrder(req=req, broker_order_id=f"sim-{req.client_order_id}")
         self._orders[req.client_order_id] = o
         if not self.hold_fills:
             self._try_fill(o)

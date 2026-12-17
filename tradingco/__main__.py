@@ -22,6 +22,9 @@ def main() -> None:
     v.add_argument("--port", type=int, default=8930)
     sub.add_parser("owner-token")
     args = ap.parse_args()
+    import logging
+
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
     if args.cmd == "owner-token":
         token = new_key("tco")

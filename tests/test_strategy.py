@@ -1,0 +1,92 @@
+from __future__ import annotations
+
+from datetime import timedelta
+from decimal import Decimal
+
+from conftest import OPEN_TIME, FakeNow, make_core
+from tradingco.brokers import SimulatorBroker
+from tradingco.marketdata import StaticMarketData
+from tradingco.models import ProposalStatus
+from tradingco.strategy import StrategyConfig, StrategyRunner
+
+
+class BarMarket(StaticMarketData):
+    def __init__(self, now):
+        super().__init__()
+        self.now = now
+        self._bars: dict[str, list[dict]] = {}
+
+    def set_trend(self, sym, start, step, n=60):
+        bars = []
+        px = Decimal(start)
+        for i in range(n):
+            o = px
+            px = px + Decimal(step)
+            bars.append({"t": self.now() - timedelta(minutes=5 * (n - i)), "o": o, "h": max(o, px) + Decimal("0.2"),
+                         "l": min(o, px) - Decimal("0.2"), "c": px, "v": 1000})
+        self._bars[sym] = bars
+        self.set(sym, px - Decimal("0.01"), px + Decimal("0.01"), at=self.now())
+
+    def bars(self, sym, timeframe="5Min", limit=120):
+        return self._bars.get(sym, [])
+
+
+def setup(now_t=OPEN_TIME):
+    now = FakeNow(now_t)
+    m = BarMarket(now)
+    m.set_trend("AAPL", "190", "0.15")   # steady uptrend -> entry
+    m.set_trend("MSFT", "420", "-0.2")   # downtrend -> no entry
+    sim = SimulatorBroker(m, now=now)
+    c = make_core(m, sim, now)
+    c.create_agent("claude", "Claude")
+    c.create_portfolio("claude-5k", "claude", "5000")
+    return c, m, now, StrategyRunner(c, StrategyConfig(watchlist=("AAPL", "MSFT")))
+
+
+def test_enters_uptrend_only_and_respects_rules():
+    c, m, now, r = setup()
+    res = r.run_once()
+    assert res.state == "trading"
+    bought = [a for a in res.actions if a["status"] == "approved"]
+    assert [a["symbol"] for a in bought] == ["AAPL"]
+    v = c.portfolio_view("claude-5k")
+    pos = v["positions"][0]
+    assert Decimal(pos["market_value"]) <= Decimal("5000") * Decimal("0.20")  # 20% cap
+    # Same symbol is not bought twice in a day.
+    m.set_trend("AAPL", "190", "0.15")
+    assert all(a["symbol"] != "AAPL" or a["action"] == "SELL" for a in r.run_once().actions)
+
+
+def test_exits_on_stop():
+    c, m, now, r = setup()
+    r.run_once()
+    m.set("AAPL", "150", "150.02", at=now())
+    res = r.run_once()
+    assert any(a["action"] == "SELL" and a["status"] == "approved" for a in res.actions)
+    assert c.portfolio_view("claude-5k")["positions"] == []
+
+
+def test_flattens_before_close_and_stops_when_closed():
+    c, m, now, r = setup()
+    r.run_once()
+    assert c.portfolio_view("claude-5k")["positions"]
+    now.advance(hours=4, minutes=55)  # 3:55 PM New York
+    for s in ("AAPL", "MSFT"):
+        q = m.quote(s)
+        m.set(s, q.bid, q.ask, at=now())
+    res = r.run_once()
+    assert res.state == "flattening"
+    assert c.portfolio_view("claude-5k")["positions"] == []
+    now.advance(minutes=10)  # 4:05 PM: closed
+    assert r.run_once().state == "closed"
+    assert any(e["kind"] == "daily_summary" for e in c.audit_log())
+
+
+def test_halt_stops_strategy():
+    c, m, now, r = setup()
+    c.halt("agent", "claude", "pause")
+    res = r.run_once()
+    assert res.state == "halted" and res.actions == []
+    assert c.portfolio_view("claude-5k")["positions"] == []
+    c.resume("agent", "claude")
+    assert any(a["status"] == ProposalStatus.APPROVED.value for a in r.run_once().actions)

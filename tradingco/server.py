@@ -7,6 +7,9 @@ TC_ALPACA_PAPER_KEY_FILE   root-only file with the Alpaca PAPER key id and secre
                            refused, which is the safe default).
 TC_ALPACA_FEED             iex (default, free) or sip.
 TC_ALPACA_LIVE_KEY_FILE    only read when TC_LIVE_UNLOCKED=true.
+TC_STRATEGY_AGENTS         comma-separated agent ids whose market-hours strategy
+                           runner should run (e.g. "claude"). Off when empty.
+TC_STRATEGY_EVERY_SECONDS  how often the runner wakes (default 300).
 """
 
 from __future__ import annotations
@@ -66,3 +69,17 @@ def start_background(core: TradingCore, every_seconds: float = 15.0) -> threadin
 
     threading.Thread(target=loop, name="reconciler", daemon=True).start()
     return stop
+
+
+def start_strategies(core: TradingCore) -> list[threading.Event]:
+    from .strategy import StrategyConfig, start_strategy_loop
+
+    stops = []
+    every = float(os.environ.get("TC_STRATEGY_EVERY_SECONDS", "300"))
+    for agent in filter(None, (a.strip() for a in os.environ.get("TC_STRATEGY_AGENTS", "").split(","))):
+        if agent not in core.agent_ids():
+            log.warning("strategy agent %s does not exist; skipped", agent)
+            continue
+        stops.append(start_strategy_loop(core, StrategyConfig(agent_id=agent), every))
+        log.info("strategy runner started for %s every %ss", agent, every)
+    return stops

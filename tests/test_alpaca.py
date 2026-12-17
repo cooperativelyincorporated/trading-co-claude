@@ -68,7 +68,7 @@ class FakeAlpaca:
             oid = request.url.params.get("order_id")
             return httpx.Response(200, json=[a for a in self.activities if a["order_id"] == oid])
         if request.method == "GET" and path == "/v2/clock":
-            return httpx.Response(200, json={"is_open": True})
+            return httpx.Response(200, json={"is_open": True, "next_close": "2026-12-15T16:00:00-05:00"})
         if request.method == "GET" and path == "/v2/stocks/AAPL/quotes/latest":
             return httpx.Response(200, json={"symbol": "AAPL", "quote": {
                 "t": "2026-12-15T16:00:00.5Z", "bp": 199.98, "ap": 200.02, "bs": 1, "as": 1}})
@@ -134,7 +134,9 @@ def test_market_data_and_clock(fake):
     q = md.quote("aapl")
     assert q.bid == Decimal("199.98") and q.ask == Decimal("200.02") and q.source == "alpaca-iex"
     assert md.quote("ZZZZ") is None
-    assert AlpacaClock(CREDS, transport=httpx.MockTransport(fake.handler)).is_open(OPEN_TIME)
+    clock = AlpacaClock(CREDS, transport=httpx.MockTransport(fake.handler))
+    assert clock.is_open(OPEN_TIME)
+    assert clock.minutes_to_close(OPEN_TIME) == 300  # 11:00 -> 16:00 ET
 
 
 def test_clock_fails_closed():

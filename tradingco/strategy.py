@@ -1,0 +1,240 @@
+"""Market-hours strategy runner (paper).
+
+Wakes every few minutes. While the market is open it looks for trend
+entries on a watchlist and manages exits; shortly before the close it sells
+everything it holds and stops for the day. Every order goes through the same
+proposal path and risk engine as any agent, so cash-only, the $1 rule,
+halts and the daily loss limit all apply.
+
+Strategy (deliberately simple and explainable, 5-minute bars):
+  entry   close > SMA20 > SMA50, up over the last hour, not stretched more
+          than 3 ATR above SMA20, at most one entry per symbol per day
+  stop    entry - 1.5 ATR        target  entry + 2.5 ATR
+  exit    target or stop hit, close falls below SMA20, or 10 min before close
+  size    risk 1% of equity to the stop, capped by the position limit and cash
+"""
+
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass, field
+from datetime import datetime, time
+from decimal import ROUND_DOWN, Decimal
+
+from .core import ProposalIn, TradingCore
+from .marketdata import NY
+from .models import Proposal, ProposalStatus
+
+log = logging.getLogger("tradingco.strategy")
+
+DEFAULT_WATCHLIST = ("SPY", "QQQ", "AAPL", "MSFT", "NVDA", "AMZN", "GOOGL", "META", "AVGO", "AMD")
+
+
+@dataclass
+class StrategyConfig:
+    agent_id: str = "claude"
+    watchlist: tuple[str, ...] = DEFAULT_WATCHLIST
+    flatten_minutes_before_close: int = 10
+    risk_per_trade_pct: Decimal = Decimal("1")
+    stop_atr: Decimal = Decimal("1.5")
+    target_atr: Decimal = Decimal("2.5")
+    max_stretch_atr: Decimal = Decimal("3")
+    portfolios: tuple[str, ...] | None = None  # default: all of the agent's portfolios
+
+
+@dataclass
+class RunResult:
+    state: str  # closed / halted / flattening / trading
+    actions: list[dict] = field(default_factory=list)
+
+
+def sma(values: list[Decimal], n: int) -> Decimal:
+    return sum(values[-n:], Decimal(0)) / n
+
+
+def atr(bars: list[dict], n: int = 14) -> Decimal:
+    trs = []
+    for prev, b in zip(bars[-n - 1:-1], bars[-n:]):
+        trs.append(max(b["h"] - b["l"], abs(b["h"] - prev["c"]), abs(b["l"] - prev["c"])))
+    return sum(trs, Decimal(0)) / len(trs) if trs else Decimal(0)
+
+
+def minutes_to_close(clock, now: datetime) -> float | None:
+    if hasattr(clock, "minutes_to_close"):
+        return clock.minutes_to_close(now)
+    local = now.astimezone(NY)
+    close = datetime.combine(local.date(), time(16, 0), tzinfo=NY)
+    return (close - local).total_seconds() / 60
+
+
+class StrategyRunner:
+    def __init__(self, core: TradingCore, cfg: StrategyConfig | None = None) -> None:
+        self.core = core
+        self.cfg = cfg or StrategyConfig()
+        self._summary_day = None
+
+    def portfolios(self) -> list[str]:
+        mine = self.core.portfolios_for(self.cfg.agent_id)
+        return [p for p in mine if self.cfg.portfolios is None or p in self.cfg.portfolios]
+
+    # ------------------------------------------------------------------
+    def run_once(self) -> RunResult:
+        now = self.core.now()
+        if not self.core.clock.is_open(now):
+            self._daily_summary(now)
+            return RunResult("closed")
+        halts = {(h["scope"], h["target"]) for h in self.core.list_halts()}
+        if ("global", "*") in halts or ("agent", self.cfg.agent_id) in halts:
+            return RunResult("halted")
+        mtc = minutes_to_close(self.core.clock, now)
+        res = RunResult("trading")
+        if mtc is not None and mtc <= self.cfg.flatten_minutes_before_close:
+            res.state = "flattening"
+            for pid in self.portfolios():
+                for pos in self.core.portfolio_view(pid)["positions"]:
+                    res.actions.append(self._sell(pid, pos, "end of day: flat before the close", now))
+            return res
+        for pid in self.portfolios():
+            res.actions.extend(self._manage_exits(pid, now))
+            res.actions.extend(self._look_for_entries(pid, now))
+        return res
+
+    # ------------------------------------------------------------------
+    def _manage_exits(self, pid: str, now: datetime) -> list[dict]:
+        out = []
+        for pos in self.core.portfolio_view(pid)["positions"]:
+            sym = pos["symbol"]
+            q = self.core.market.quote(sym)
+            if q is None:
+                continue
+            entry = self._last_entry(pid, sym)
+            reason = None
+            if entry is not None and entry.target_price and q.bid >= entry.target_price:
+                reason = f"target {entry.target_price} reached (bid {q.bid})"
+            elif entry is not None and entry.stop_price and q.bid <= entry.stop_price:
+                reason = f"stop {entry.stop_price} hit (bid {q.bid})"
+            else:
+                bars = self._bars(sym)
+                if len(bars) >= 20 and bars[-1]["c"] < sma([b["c"] for b in bars], 20):
+                    reason = "trend broke: price closed below its 20-bar average"
+            if reason:
+                out.append(self._sell(pid, pos, reason, now))
+        return out
+
+    def _look_for_entries(self, pid: str, now: datetime) -> list[dict]:
+        view = self.core.portfolio_view(pid)
+        held = {p["symbol"] for p in view["positions"]}
+        lim = view["limits"]
+        if len(held) >= lim["max_open_positions"]:
+            return []
+        traded_today = self._symbols_bought_today(pid, now)
+        out = []
+        for sym in self.cfg.watchlist:
+            if sym in held or sym in traded_today:
+                continue
+            sig = self._signal(sym)
+            if sig is None:
+                continue
+            view = self.core.portfolio_view(pid)  # cash changes as we buy
+            q = self.core.market.quote(sym)
+            if q is None or q.ask <= 0:
+                continue
+            a = sig["atr"]
+            stop = (q.ask - self.cfg.stop_atr * a).quantize(Decimal("0.01"))
+            target = (q.ask + self.cfg.target_atr * a).quantize(Decimal("0.01"))
+            equity = Decimal(view["equity"])
+            by_risk = equity * self.cfg.risk_per_trade_pct / 100 / (q.ask - stop)
+            by_cap = equity * Decimal(lim["max_position_pct"]) / 100 * Decimal("0.97") / q.ask
+            by_cash = Decimal(view["cash_available"]) * Decimal("0.97") / q.ask
+            qty = min(by_risk, by_cap, by_cash).to_integral_value(rounding=ROUND_DOWN)
+            if qty < 1:
+                continue
+            thesis = (f"Uptrend on 5-min bars: close {sig['close']} > SMA20 {sig['sma20']:.2f} > "
+                      f"SMA50 {sig['sma50']:.2f}; up {sig['hour_change_pct']:.2f}% in the last hour. "
+                      f"Stop {stop} (1.5 ATR), target {target} (2.5 ATR).")
+            prop = self.core.submit_proposal(self.cfg.agent_id, ProposalIn(
+                portfolio_id=pid, action="BUY", symbol=sym, qty=qty, target_price=target, stop_price=stop,
+                confidence=Decimal("0.55"), thesis=thesis,
+                idempotency_key=f"{pid}-{sym}-{now.astimezone(NY):%Y%m%d}-buy"))
+            out.append(_summ(prop))
+            if len(held) + sum(1 for x in out if x["status"] == "approved") >= lim["max_open_positions"]:
+                break
+        return out
+
+    def _signal(self, sym: str) -> dict | None:
+        bars = self._bars(sym)
+        if len(bars) < 51:
+            return None
+        closes = [b["c"] for b in bars]
+        s20, s50, a = sma(closes, 20), sma(closes, 50), atr(bars)
+        c, hour_ago = closes[-1], closes[-13]
+        if a <= 0 or not (c > s20 > s50) or c <= hour_ago:
+            return None
+        if c - s20 > self.cfg.max_stretch_atr * a:
+            return None
+        return {"close": c, "sma20": s20, "sma50": s50, "atr": a,
+                "hour_change_pct": (c - hour_ago) / hour_ago * 100}
+
+    # ------------------------------------------------------------------
+    def _sell(self, pid: str, pos: dict, reason: str, now: datetime) -> dict:
+        prop = self.core.submit_proposal(self.cfg.agent_id, ProposalIn(
+            portfolio_id=pid, action="SELL", symbol=pos["symbol"], qty=Decimal(pos["qty"]), thesis=reason,
+            idempotency_key=f"{pid}-{pos['symbol']}-{now:%Y%m%d%H%M}-sell"))
+        return _summ(prop)
+
+    def _bars(self, sym: str) -> list[dict]:
+        fn = getattr(self.core.market, "bars", None)
+        return fn(sym) if fn else []
+
+    def _last_entry(self, pid: str, sym: str) -> Proposal | None:
+        from sqlalchemy import select
+        with self.core.Session() as s:
+            return s.scalar(select(Proposal).where(
+                Proposal.portfolio_id == pid, Proposal.symbol == sym, Proposal.action == "BUY",
+                Proposal.status == ProposalStatus.APPROVED.value).order_by(Proposal.id.desc()).limit(1))
+
+    def _symbols_bought_today(self, pid: str, now: datetime) -> set[str]:
+        from sqlalchemy import select
+        start = datetime.combine(now.astimezone(NY).date(), time(0, 0), tzinfo=NY)
+        with self.core.Session() as s:
+            return set(s.scalars(select(Proposal.symbol).where(
+                Proposal.portfolio_id == pid, Proposal.action == "BUY",
+                Proposal.status == ProposalStatus.APPROVED.value, Proposal.created_at >= start)))
+
+    def _daily_summary(self, now: datetime) -> None:
+        day = now.astimezone(NY).date()
+        if self._summary_day == day or now.astimezone(NY).time() < time(16, 0):
+            return
+        self._summary_day = day
+        rows = [r for r in self.core.standings() if r["agent_id"] == self.cfg.agent_id]
+        with self.core.Session.begin() as s:
+            self.core._audit(s, "system", "daily_summary", ref=str(day), data={"portfolios": rows})
+
+
+def _summ(p: Proposal) -> dict:
+    failed = [c["detail"] for c in (p.risk_report or {}).get("checks", []) if not c["ok"]]
+    return {"proposal_id": p.id, "portfolio_id": p.portfolio_id, "action": p.action, "symbol": p.symbol,
+            "qty": str(p.qty), "status": str(p.status), "why_not": failed}
+
+
+def start_strategy_loop(core: TradingCore, cfg: StrategyConfig, every_seconds: float = 300):
+    import threading
+
+    runner = StrategyRunner(core, cfg)
+    stop = threading.Event()
+
+    def loop():
+        while True:
+            try:
+                res = runner.run_once()
+                if res.actions:
+                    with core.Session.begin() as s:
+                        core._audit(s, cfg.agent_id, "strategy_run", data={"state": res.state, "actions": res.actions})
+            except Exception:
+                log.exception("strategy run failed")
+            if stop.wait(every_seconds):
+                return
+
+    threading.Thread(target=loop, name=f"strategy-{cfg.agent_id}", daemon=True).start()
+    return stop
+

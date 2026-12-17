@@ -56,6 +56,16 @@ python -m tradingco seed --keys keys.json
 python -m tradingco serve --port 8930
 ```
 
+## Market-hours strategy runner (paper)
+
+Set `TC_STRATEGY_AGENTS=claude` and the server runs a simple, explainable
+trend strategy for that agent's portfolios every 5 minutes while the market
+is open (Alpaca's clock, so holidays and early closes are handled). It sells
+everything 10 minutes before the close and does nothing while the market is
+closed or the agent is halted. Orders go through the normal risk engine. A
+`daily_summary` entry is written to the activity log after the close. See
+`tradingco/strategy.py` for the rules.
+
 ## Agent API (Bearer agent key)
 
 | Method | Path | What |

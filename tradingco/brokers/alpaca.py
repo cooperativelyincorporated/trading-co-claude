@@ -268,6 +268,34 @@ class AlpacaMarketData:
         self._cache[symbol] = (_time.monotonic(), q)
         return q
 
+    def bars(self, symbol: str, timeframe: str = "5Min", limit: int = 120) -> list[dict]:
+        """Recent bars, oldest first. Empty list on any problem (fail closed)."""
+        try:
+            return _bars_impl(self, symbol, timeframe, limit)
+        except BrokerTimeout:
+            return []
+
+
+def _bars_impl(md: "AlpacaMarketData", symbol: str, timeframe: str = "5Min", limit: int = 120) -> list[dict]:
+    from datetime import timedelta
+    start = (datetime.now(timezone.utc) - timedelta(days=7)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    out: list[dict] = []
+    token = None
+    for _ in range(10):
+        params = {"timeframe": timeframe, "start": start, "limit": 1000, "feed": md.feed, "adjustment": "split"}
+        if token:
+            params["page_token"] = token
+        r = md.http.request("GET", f"/v2/stocks/{symbol.upper()}/bars", params=params)
+        if r.status_code != 200:
+            return []
+        data = r.json()
+        out.extend(data.get("bars") or [])
+        token = data.get("next_page_token")
+        if not token:
+            break
+    return [{"t": _ts(b["t"]), "o": D(b["o"]), "h": D(b["h"]), "l": D(b["l"]), "c": D(b["c"]), "v": b.get("v", 0)}
+            for b in out[-limit:]]
+
 
 class AlpacaClock:
     """Uses the broker's clock (knows holidays and early closes). Fails closed."""
@@ -277,19 +305,33 @@ class AlpacaClock:
         self.http = _Http(base_url, creds, transport)
         self.cache_seconds = cache_seconds
         self._cached: tuple[float, bool] | None = None
+        self._next_close: datetime | None = None
 
     def is_open(self, now: datetime, extended: bool = False) -> bool:
         if extended:
             return False  # extended hours not supported in this build
         if self._cached and _time.monotonic() - self._cached[0] < self.cache_seconds:
             return self._cached[1]
+        self._refresh()
+        return self._cached[1]
+
+    def minutes_to_close(self, now: datetime) -> float | None:
+        """Minutes until today's close (handles early closes). None if unknown."""
+        self.is_open(now)
+        if self._next_close is None:
+            return None
+        return (self._next_close - now).total_seconds() / 60
+
+    def _refresh(self) -> None:
+        self._next_close = getattr(self, "_next_close", None)
         try:
             r = self.http.request("GET", "/v2/clock")
-            is_open = r.status_code == 200 and bool(r.json().get("is_open"))
-        except BrokerTimeout:
+            data = r.json() if r.status_code == 200 else {}
+            is_open = bool(data.get("is_open"))
+            self._next_close = _ts(data["next_close"]) if data.get("next_close") else None
+        except (BrokerTimeout, ValueError):
             is_open = False
         self._cached = (_time.monotonic(), is_open)
-        return is_open
 
 
 def _msg(r: httpx.Response) -> str:

@@ -1,0 +1,12 @@
+Metadata-Version: 2.4
+Name: tradingco
+Version: 0.1.0
+Summary: Claude's original Trading Co build: multi-agent paper, assisted and live trading gateway
+Requires-Python: >=3.11
+Requires-Dist: fastapi>=0.110
+Requires-Dist: sqlalchemy>=2.0
+Requires-Dist: httpx>=0.27
+Requires-Dist: uvicorn>=0.29
+Requires-Dist: pydantic>=2.6
+Provides-Extra: dev
+Requires-Dist: pytest>=8; extra == "dev"

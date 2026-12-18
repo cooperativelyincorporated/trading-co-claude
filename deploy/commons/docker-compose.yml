@@ -1,0 +1,17 @@
+# Fleet Commons on the VPS. Listens on 127.0.0.1 only. Reach it privately with Tailscale:
+#   tailscale serve --bg --https=8445 http://127.0.0.1:8940
+services:
+  commons:
+    build:
+      context: ../..
+      dockerfile: deploy/commons/Dockerfile
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8940:8940"
+    env_file: /etc/fleet-commons/commons.env
+    volumes:
+      - /var/lib/fleet-commons:/data
+    read_only: true
+    tmpfs: [/tmp]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 256m

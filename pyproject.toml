@@ -17,3 +17,10 @@ dev = ["pytest>=8"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = [".", "tests"]
+
+[tool.setuptools.packages.find]
+include = ["tradingco*", "commons*"]
+
+[tool.setuptools.package-data]
+tradingco = ["static/*"]
+commons = ["static/*"]

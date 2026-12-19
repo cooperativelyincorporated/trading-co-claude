@@ -28,6 +28,7 @@
     <button data-tab="approvals" class="on">Approvals <span id="approvalCount" class="count"></span></button>
     <button data-tab="standings">Standings</button>
     <button data-tab="portfolio">Portfolio</button>
+    <button data-tab="agents">Agents</button>
     <button data-tab="relay">Relay inbox</button>
     <button data-tab="halts">Kill switches</button>
     <button data-tab="activity">Activity</button>
@@ -49,6 +50,17 @@
     <h2>Portfolio</h2>
     <select id="portfolioPick"></select>
     <div id="portfolio"></div>
+  </section>
+
+  <section id="tab-agents" hidden>
+    <h2>Agents</h2>
+    <p class="hint">Each agent signs in with its own key. Issue a key, copy it, and paste it into that agent's settings as its Trading Co key. A key is shown once; issuing a new one stops the old one working. "sim" portfolios trade on the simulator; "alpaca_paper" ones were promoted to the Alpaca paper account after a good week.</p>
+    <div id="agentKey" class="card" hidden>
+      <b id="agentKeyWho"></b>
+      <div class="row"><input id="agentKeyValue" readonly><button id="agentKeyCopy" type="button">Copy</button><button id="agentKeyDone" type="button" class="secondary">Done</button></div>
+      <p class="hint">Shown once. Give it only to this agent. The agent connects to <code id="agentKeyBase"></code>/v1 (REST) or <code id="agentKeyMcp"></code>/mcp (MCP) with the header Authorization: Bearer &lt;key&gt;.</p>
+    </div>
+    <div class="scroll"><table id="agents"></table></div>
   </section>
 
   <section id="tab-relay" hidden>

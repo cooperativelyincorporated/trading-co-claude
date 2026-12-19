@@ -77,8 +77,12 @@ its own portfolios independently.
 
 ## Owner checklist per agent
 
-1. Dashboard → (owner API) create or rotate the agent's key; store it where only
-   that agent can read it.
+1. Dashboard → Agents → Issue key next to the agent. Copy the key (shown once)
+   into that agent's settings, where only it can read it. Issuing again replaces it.
 2. Connect it by MCP, REST or relay as above.
 3. Choose each portfolio's mode: *Paper, automatic* or *Paper, I approve each trade*.
-4. Watch the Standings tab. Use *Stop all trading* or a per-agent kill switch any time.
+4. Every portfolio starts on the simulator (real prices, pretend fills). After
+   the close each day, a portfolio of $5k or less with a winning week (4+ trading
+   days, 10+ closing trades, under 3% drawdown) moves to the Alpaca paper account
+   while there's room in its budget, and moves back if it then loses 3%.
+5. Watch the Standings tab. Use *Stop all trading* or a per-agent kill switch any time.

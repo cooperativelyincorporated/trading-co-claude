@@ -189,6 +189,37 @@ $("#relayForm").addEventListener("submit", async e => {
   } catch (err) { box.append(el("p", err.message, "fail")); }
 });
 
+// -------------------------------------------------------------- agents
+let showingKey = false;
+async function loadAgents() {
+  if (showingKey) return;  // don't redraw while a new key is on screen
+  const [agents, rows] = await Promise.all([api("/owner/agents"), api("/owner/standings")]);
+  const broker = Object.fromEntries(rows.map(r => [r.portfolio_id, r.broker]));
+  const t = $("#agents"); t.replaceChildren(rowOf(["Agent", "Portfolios", ""], "th"));
+  for (const a of agents) {
+    const tr = rowOf([a.agent_id, a.portfolios.map(p => `${p} (${broker[p] || "?"})`).join(", ")]);
+    const td = el("td"); const b = el("button", "Issue key", "secondary");
+    b.addEventListener("click", async () => {
+      if (b.dataset.armed !== "1") { b.dataset.armed = "1"; b.textContent = "Click again: old key stops working"; return; }
+      b.disabled = true;
+      try {
+        const r = await api(`/owner/agents/${encodeURIComponent(a.agent_id)}/rotate`, { method: "POST" });
+        showingKey = true;
+        $("#agentKeyWho").textContent = "New key for " + a.agent_id;
+        $("#agentKeyValue").value = r.key;
+        $("#agentKeyBase").textContent = location.origin;
+        $("#agentKeyMcp").textContent = location.origin;
+        $("#agentKey").hidden = false;
+      } catch (err) { b.textContent = err.message; }
+    });
+    td.append(b); tr.append(td); t.append(tr);
+  }
+}
+$("#agentKeyCopy").addEventListener("click", () => navigator.clipboard.writeText($("#agentKeyValue").value));
+$("#agentKeyDone").addEventListener("click", () => {
+  $("#agentKeyValue").value = ""; $("#agentKey").hidden = true; showingKey = false; loadAgents();
+});
+
 // --------------------------------------------------------------- halts
 async function loadHalts() {
   const halts = await api("/owner/halts");
@@ -244,6 +275,7 @@ async function refresh() {
     if (tab === "portfolio") await loadPortfolio();
     if (tab === "halts") await loadHalts();
     if (tab === "relay") await loadRelay();
+    if (tab === "agents") await loadAgents();
     if (tab === "activity") await loadActivity();
   } catch (e) { console.warn(e); }
 }

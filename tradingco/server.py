@@ -11,6 +11,11 @@ TC_STRATEGY_AGENTS         comma-separated agent ids whose market-hours strategy
                            runner should run (e.g. "claude"). Off when empty.
 TC_STRATEGY_EVERY_SECONDS  how often the runner does a full pass (default 300).
 TC_STOP_CHECK_SECONDS      how often it checks stops and targets in between (default 20; 0 = off).
+TC_PROMOTION               on (default) / off. Daily review after the close that moves
+                           portfolios with a good week from the simulator to Alpaca
+                           paper, and back if they lose. Needs the paper key file.
+TC_PROMOTE_MAX_CASH        largest portfolio that may move (default 5000).
+TC_ALPACA_PAPER_BUDGET     total starting cash allowed on Alpaca paper (default 20000).
 """
 
 from __future__ import annotations
@@ -85,3 +90,22 @@ def start_strategies(core: TradingCore) -> list[threading.Event]:
         stops.append(start_strategy_loop(core, StrategyConfig(agent_id=agent), every, stop_every))
         log.info("strategy runner started for %s every %ss (stop checks every %ss)", agent, every, stop_every)
     return stops
+
+
+def start_promotion(core: TradingCore) -> threading.Event | None:
+    from decimal import Decimal
+
+    from .promotion import PromotionRules, start_promotion_loop
+
+    if os.environ.get("TC_PROMOTION", "on").lower() in ("off", "0", "false", "no"):
+        return None
+    if "alpaca_paper" not in core.brokers:
+        log.info("promotion review off: no Alpaca paper broker")
+        return None
+    rules = PromotionRules(
+        max_starting_cash=Decimal(os.environ.get("TC_PROMOTE_MAX_CASH", "5000")),
+        paper_budget=Decimal(os.environ.get("TC_ALPACA_PAPER_BUDGET", "20000")),
+    )
+    log.info("promotion review on: sim -> alpaca_paper after a good week (max cash %s, budget %s)",
+             rules.max_starting_cash, rules.paper_budget)
+    return start_promotion_loop(core, rules)

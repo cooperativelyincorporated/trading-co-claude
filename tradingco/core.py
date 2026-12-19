@@ -586,6 +586,24 @@ class TradingCore:
             return s.get(Order, oid)
 
     @_serialized
+    def restore_simulator_orders(self) -> int:
+        """The simulator keeps resting orders in memory only. After a restart,
+        hand it back every open, unfilled order so stops keep working."""
+        from .brokers.simulator import SimulatorBroker
+
+        sim_names = {n for n, b in self.brokers.items() if isinstance(b, SimulatorBroker)}
+        with self.Session() as s:
+            ids = [o.id for o in s.scalars(select(Order).where(
+                Order.broker.in_(sim_names), Order.status.in_([x.value for x in OPEN_ORDER_STATUSES])))
+                if o.filled_qty == 0 and self.brokers[o.broker].get_order(o.client_order_id) is None]
+        for oid in ids:
+            self._send_order(oid)
+        if ids:
+            with self.Session.begin() as s:
+                self._audit(s, "system", "simulator_orders_restored", data={"order_ids": ids})
+        return len(ids)
+
+    @_serialized
     def cancel_protective_stops(self, portfolio_id: str, symbol: str | None = None) -> int:
         n = 0
         for o in self.protective_stops(portfolio_id, symbol):

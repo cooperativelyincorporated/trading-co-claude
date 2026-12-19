@@ -243,3 +243,16 @@ def test_old_database_gets_new_column(tmp_path):
     TradingCore(Settings(database_url=f"sqlite:///{db}"), StaticMarketData(), {"sim": SimulatorBroker(StaticMarketData())})
     cols = [r[1] for r in sqlite3.connect(db).execute("PRAGMA table_info(orders)")]
     assert "stop_trigger" in cols
+
+
+def test_protective_stop_survives_restart():
+    c, m, now, r = setup()
+    _rules(r)
+    r.run_once()
+    stop = c.protective_stops("claude-5k", "AAPL")[0]
+    c.brokers["sim"] = SimulatorBroker(m, now=now)  # restart: simulator memory is empty
+    assert c.restore_simulator_orders() == 1
+    assert c.brokers["sim"].get_order(stop.client_order_id) is not None
+    # And a sell can still lift it.
+    c.cancel_protective_stops("claude-5k", "AAPL")
+    assert c.protective_stops("claude-5k") == []

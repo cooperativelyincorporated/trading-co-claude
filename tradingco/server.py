@@ -64,6 +64,9 @@ def build_core(settings: Settings | None = None) -> TradingCore:
 
 def start_background(core: TradingCore, every_seconds: float = 15.0) -> threading.Event:
     """Reconcile orders with brokers and let the simulator fill resting orders."""
+    restored = core.restore_simulator_orders()
+    if restored:
+        log.info("restored %s open simulator orders after restart", restored)
     stop = threading.Event()
 
     def loop():

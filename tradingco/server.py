@@ -11,6 +11,8 @@ TC_STRATEGY_AGENTS         comma-separated agent ids whose market-hours strategy
                            runner should run (e.g. "claude"). Off when empty.
 TC_STRATEGY_EVERY_SECONDS  how often the runner does a full pass (default 300).
 TC_STOP_CHECK_SECONDS      how often it checks stops and targets in between (default 20; 0 = off).
+TC_MAX_LOSS_PER_TRADE      size strategy trades so the stop loses about this much (e.g. 1).
+TC_HARD_LOSS_PER_TRADE     sell any strategy position at once when it is down this much (e.g. 2).
 TC_PROMOTION               on (default) / off. Daily review after the close that moves
                            portfolios with a good week from the simulator to Alpaca
                            paper, and back if they lose. Needs the paper key file.
@@ -23,6 +25,7 @@ from __future__ import annotations
 import logging
 import os
 import threading
+from decimal import Decimal
 
 from .brokers import SimulatorBroker
 from .config import Settings
@@ -87,7 +90,14 @@ def start_strategies(core: TradingCore) -> list[threading.Event]:
         if agent not in core.agent_ids():
             log.warning("strategy agent %s does not exist; skipped", agent)
             continue
-        stops.append(start_strategy_loop(core, StrategyConfig(agent_id=agent), every, stop_every))
+        cfg = StrategyConfig(agent_id=agent)
+        if os.environ.get("TC_MAX_LOSS_PER_TRADE"):
+            cfg.max_loss_per_trade = Decimal(os.environ["TC_MAX_LOSS_PER_TRADE"])
+        if os.environ.get("TC_HARD_LOSS_PER_TRADE"):
+            cfg.hard_loss_per_trade = Decimal(os.environ["TC_HARD_LOSS_PER_TRADE"])
+        stops.append(start_strategy_loop(core, cfg, every, stop_every))
+        log.info("strategy %s: max loss per trade %s, hard loss limit %s",
+                 agent, cfg.max_loss_per_trade, cfg.hard_loss_per_trade)
         log.info("strategy runner started for %s every %ss (stop checks every %ss)", agent, every, stop_every)
     return stops
 

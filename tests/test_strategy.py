@@ -147,3 +147,37 @@ def test_quick_stop_check_idle_when_halted_or_closed():
     r.run_once()
     c.halt("agent", "claude", "test")
     assert r.check_stops().state == "halted"
+
+
+def test_max_loss_sizing_keeps_stop_loss_near_one_dollar():
+    c, m, now, r = setup()
+    r.cfg.max_loss_per_trade = Decimal("1")
+    res = r.run_once()
+    bought = [a for a in res.actions if a["status"] == "approved"]
+    assert [a["symbol"] for a in bought] == ["AAPL"]
+    entry = r._last_entry("claude-5k", "AAPL")
+    planned_loss = -c.costs.expected_net_profit(entry.qty, c.market.quote("AAPL").ask, entry.stop_price)
+    assert entry.qty >= 1 and planned_loss <= Decimal("1.00")
+    planned_win = c.costs.expected_net_profit(entry.qty, c.market.quote("AAPL").ask, entry.target_price)
+    assert planned_win >= Decimal("1.00")
+
+
+def test_skips_trade_when_one_dollar_cannot_fit():
+    c, m, now, r = setup()
+    r.cfg.max_loss_per_trade = Decimal("0.10")  # less than round-trip costs on one share
+    assert not [a for a in r.run_once().actions if a["status"] == "approved"]
+
+
+def test_hard_loss_limit_sells_at_once():
+    c, m, now, r = setup()
+    r.cfg.max_loss_per_trade = Decimal("1")
+    r.cfg.hard_loss_per_trade = Decimal("2")
+    r.run_once()
+    entry = r._last_entry("claude-5k", "AAPL")
+    entry_stop = entry.stop_price
+    # Price gaps far through the stop between checks: the quick check sells it.
+    px = entry_stop - Decimal("3")
+    m.set("AAPL", px, px + Decimal("0.02"), at=now())
+    res = r.check_stops()
+    sells = [a for a in res.actions if a["action"] == "SELL"]
+    assert sells and sells[0]["status"] == "approved"

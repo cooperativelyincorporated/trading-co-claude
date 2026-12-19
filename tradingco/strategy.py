@@ -47,6 +47,10 @@ class StrategyConfig:
     min_cash_pct: Decimal = Decimal("25")  # never invest the last 25% of equity
     max_positions: int = 5  # fewer than the portfolio limit: the watchlist is closely related
     min_hold_minutes: int = 30  # don't exit on "trend broke" sooner than this (stop/target still apply)
+    # Marcus's loss rule: hitting the stop should cost about this much after costs...
+    max_loss_per_trade: Decimal | None = None
+    # ...and any position down this much (at the current bid, after costs) is sold at once.
+    hard_loss_per_trade: Decimal | None = None
 
 
 @dataclass
@@ -129,7 +133,12 @@ class StrategyRunner:
                 continue
             entry = self._last_entry(pid, sym)
             reason = None
-            if entry is not None and entry.target_price and q.bid >= entry.target_price:
+            hard = self.cfg.hard_loss_per_trade
+            qty, avg = Decimal(pos["qty"]), Decimal(pos["avg_cost"])
+            unreal = (self.core.costs.slipped_price("sell", q.bid) - avg) * qty
+            if hard is not None and unreal <= -hard:
+                reason = f"hard loss limit: down {-unreal:.2f} (limit {hard})"
+            elif entry is not None and entry.target_price and q.bid >= entry.target_price:
                 reason = f"target {entry.target_price} reached (bid {q.bid})"
             elif entry is not None and entry.stop_price and q.bid <= entry.stop_price:
                 reason = f"stop {entry.stop_price} hit (bid {q.bid})"
@@ -167,6 +176,11 @@ class StrategyRunner:
             target = (q.ask + self.cfg.target_atr * a).quantize(Decimal("0.01"))
             equity = Decimal(view["equity"])
             by_risk = equity * self.cfg.risk_per_trade_pct / 100 / (q.ask - stop)
+            if self.cfg.max_loss_per_trade is not None:
+                sized = self._size_for_max_loss(q.ask, stop, a)
+                if sized is None:
+                    continue
+                by_risk, stop = sized
             by_cap = equity * Decimal(lim["max_position_pct"]) / 100 * Decimal("0.97") / q.ask
             spendable = Decimal(view["cash_available"]) - equity * self.cfg.min_cash_pct / 100
             by_cash = spendable / q.ask
@@ -175,7 +189,7 @@ class StrategyRunner:
                 continue
             thesis = (f"Uptrend on 5-min bars: close {sig['close']} > SMA20 {sig['sma20']:.2f} > "
                       f"SMA50 {sig['sma50']:.2f}; up {sig['hour_change_pct']:.2f}% in the last hour. "
-                      f"Stop {stop} (1.5 ATR), target {target} (2.5 ATR).")
+                      f"Stop {stop}, target {target} (2.5 ATR).")
             prop = self.core.submit_proposal(self.cfg.agent_id, ProposalIn(
                 portfolio_id=pid, action="BUY", symbol=sym, qty=qty, target_price=target, stop_price=stop,
                 confidence=Decimal("0.55"), thesis=thesis,
@@ -184,6 +198,23 @@ class StrategyRunner:
             if len(held) + sum(1 for x in out if x["status"] == "approved") >= max_pos:
                 break
         return out
+
+    def _size_for_max_loss(self, ask: Decimal, stop: Decimal, a: Decimal) -> tuple[Decimal, Decimal] | None:
+        """Shares and stop so that selling at the stop loses about max_loss after costs.
+
+        If even one share at the normal 1.5 ATR stop would lose more, the stop is
+        pulled in to fit one share, but never closer than 0.5 ATR (tighter than
+        that, ordinary noise would trigger it); otherwise the trade is skipped.
+        """
+        costs, cap = self.core.costs, self.cfg.max_loss_per_trade
+        per_share = -costs.expected_net_profit(Decimal(1), ask, stop)
+        if per_share > 0 and cap / per_share >= 1:
+            return (cap / per_share).to_integral_value(rounding=ROUND_DOWN), stop
+        round_trip = -costs.expected_net_profit(Decimal(1), ask, ask)
+        room = cap - round_trip
+        if room < Decimal("0.5") * a or room <= Decimal("0.01"):
+            return None
+        return Decimal(1), (ask - room).quantize(Decimal("0.01"), rounding="ROUND_UP")
 
     def _signal(self, sym: str) -> dict | None:
         bars = self._bars(sym)

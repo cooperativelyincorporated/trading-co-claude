@@ -121,3 +121,29 @@ def test_min_hold_before_trend_exit():
     now.advance(minutes=30)
     m.set("AAPL", "198.60", "198.62", at=now())
     assert any(a["action"] == "SELL" for a in r.run_once().actions)
+
+
+def test_quick_stop_check_sells_on_stop_but_ignores_trend():
+    c, m, now, r = setup()
+    r.run_once()
+    assert c.portfolio_view("claude-5k")["positions"]
+    # Price dips but stays above the stop: the quick check leaves it alone, even past min hold.
+    now.advance(minutes=45)
+    entry = r._last_entry("claude-5k", "AAPL")
+    dip = entry.stop_price + Decimal("0.05")
+    m.set_trend("AAPL", "220", "-0.4")  # trend has broken on the bars
+    m.set("AAPL", dip, dip + Decimal("0.02"), at=now())
+    assert all(a["action"] != "SELL" for a in r.check_stops().actions)
+    # Stop hit: the quick check sells without waiting for the next full pass.
+    m.set("AAPL", "150", "150.02", at=now())
+    res = r.check_stops()
+    assert res.state == "stop_check"
+    assert any(a["action"] == "SELL" and a["status"] == "approved" for a in res.actions)
+    assert c.portfolio_view("claude-5k")["positions"] == []
+
+
+def test_quick_stop_check_idle_when_halted_or_closed():
+    c, m, now, r = setup()
+    r.run_once()
+    c.halt("agent", "claude", "test")
+    assert r.check_stops().state == "halted"

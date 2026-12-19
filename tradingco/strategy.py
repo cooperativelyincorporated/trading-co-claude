@@ -10,7 +10,9 @@ Strategy (deliberately simple and explainable, 5-minute bars):
   entry   close > SMA20 > SMA50, up over the last hour, not stretched more
           than 3 ATR above SMA20, at most one entry per symbol per day
   stop    entry - 1.5 ATR        target  entry + 2.5 ATR
-  exit    target or stop hit, close falls below SMA20, or 10 min before close
+  exit    target or stop hit (checked every ~20 s between full passes, so a
+          fast drop sells near the stop instead of up to 5 minutes later),
+          close falls below SMA20, or 10 min before close
   size    risk 1% of equity to the stop, capped by the position limit and cash;
           at most 5 holdings and always 25% of equity kept in cash
   churn   the "trend broke" exit waits 30 minutes after entry
@@ -104,8 +106,21 @@ class StrategyRunner:
             res.actions.extend(self._look_for_entries(pid, now))
         return res
 
+    def check_stops(self) -> RunResult:
+        """Quick pass between full runs: only stop and target exits, quotes only."""
+        now = self.core.now()
+        if not self.core.clock.is_open(now):
+            return RunResult("closed")
+        halts = {(h["scope"], h["target"]) for h in self.core.list_halts()}
+        if ("global", "*") in halts or ("agent", self.cfg.agent_id) in halts:
+            return RunResult("halted")
+        res = RunResult("stop_check")
+        for pid in self.portfolios():
+            res.actions.extend(self._manage_exits(pid, now, stops_only=True))
+        return res
+
     # ------------------------------------------------------------------
-    def _manage_exits(self, pid: str, now: datetime) -> list[dict]:
+    def _manage_exits(self, pid: str, now: datetime, stops_only: bool = False) -> list[dict]:
         out = []
         for pos in self.core.portfolio_view(pid)["positions"]:
             sym = pos["symbol"]
@@ -118,6 +133,8 @@ class StrategyRunner:
                 reason = f"target {entry.target_price} reached (bid {q.bid})"
             elif entry is not None and entry.stop_price and q.bid <= entry.stop_price:
                 reason = f"stop {entry.stop_price} hit (bid {q.bid})"
+            elif stops_only:
+                pass
             elif entry is None or now - entry.created_at >= timedelta(minutes=self.cfg.min_hold_minutes):
                 bars = self._bars(sym)
                 if len(bars) >= 20 and bars[-1]["c"] < sma([b["c"] for b in bars], 20):
@@ -224,22 +241,32 @@ def _summ(p: Proposal) -> dict:
             "qty": str(p.qty), "status": str(p.status), "why_not": failed}
 
 
-def start_strategy_loop(core: TradingCore, cfg: StrategyConfig, every_seconds: float = 300):
+def start_strategy_loop(core: TradingCore, cfg: StrategyConfig, every_seconds: float = 300,
+                        stop_check_seconds: float = 20):
+    """Full pass every `every_seconds`; stop/target-only checks every `stop_check_seconds`."""
     import threading
+    import time as _time
 
     runner = StrategyRunner(core, cfg)
     stop = threading.Event()
+    tick = min(stop_check_seconds, every_seconds) if stop_check_seconds > 0 else every_seconds
 
     def loop():
+        last_full = None
         while True:
             try:
-                res = runner.run_once()
+                mono = _time.monotonic()
+                if last_full is None or mono - last_full >= every_seconds - 0.5:
+                    last_full = mono
+                    res = runner.run_once()
+                else:
+                    res = runner.check_stops()
                 if res.actions:
                     with core.Session.begin() as s:
                         core._audit(s, cfg.agent_id, "strategy_run", data={"state": res.state, "actions": res.actions})
             except Exception:
                 log.exception("strategy run failed")
-            if stop.wait(every_seconds):
+            if stop.wait(tick):
                 return
 
     threading.Thread(target=loop, name=f"strategy-{cfg.agent_id}", daemon=True).start()

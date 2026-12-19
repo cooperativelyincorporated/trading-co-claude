@@ -9,7 +9,8 @@ TC_ALPACA_FEED             iex (default, free) or sip.
 TC_ALPACA_LIVE_KEY_FILE    only read when TC_LIVE_UNLOCKED=true.
 TC_STRATEGY_AGENTS         comma-separated agent ids whose market-hours strategy
                            runner should run (e.g. "claude"). Off when empty.
-TC_STRATEGY_EVERY_SECONDS  how often the runner wakes (default 300).
+TC_STRATEGY_EVERY_SECONDS  how often the runner does a full pass (default 300).
+TC_STOP_CHECK_SECONDS      how often it checks stops and targets in between (default 20; 0 = off).
 """
 
 from __future__ import annotations
@@ -76,10 +77,11 @@ def start_strategies(core: TradingCore) -> list[threading.Event]:
 
     stops = []
     every = float(os.environ.get("TC_STRATEGY_EVERY_SECONDS", "300"))
+    stop_every = float(os.environ.get("TC_STOP_CHECK_SECONDS", "20"))
     for agent in filter(None, (a.strip() for a in os.environ.get("TC_STRATEGY_AGENTS", "").split(","))):
         if agent not in core.agent_ids():
             log.warning("strategy agent %s does not exist; skipped", agent)
             continue
-        stops.append(start_strategy_loop(core, StrategyConfig(agent_id=agent), every))
-        log.info("strategy runner started for %s every %ss", agent, every)
+        stops.append(start_strategy_loop(core, StrategyConfig(agent_id=agent), every, stop_every))
+        log.info("strategy runner started for %s every %ss (stop checks every %ss)", agent, every, stop_every)
     return stops

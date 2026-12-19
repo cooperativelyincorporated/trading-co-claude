@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import functools
 import hashlib
+import logging
 import secrets
 import threading
 from dataclasses import dataclass
@@ -77,6 +78,8 @@ def make_engine(url: str):
     return create_engine(url, future=True, pool_pre_ping=True)
 
 
+log = logging.getLogger("tradingco.core")
+
 class TradingError(Exception):
     """A request that can't be carried out (bad input, wrong owner, locked)."""
 
@@ -124,6 +127,7 @@ class TradingCore:
         self._lock = threading.RLock()
         self.engine = engine or make_engine(settings.database_url)
         Base.metadata.create_all(self.engine)
+        _add_missing_columns(self.engine)
         self.Session = sessionmaker(self.engine, expire_on_commit=False, future=True)
 
     # ------------------------------------------------------------------ setup
@@ -258,6 +262,9 @@ class TradingCore:
         action = (pin.action or "").upper()
         if action not in {"BUY", "SELL", "HOLD"}:
             raise TradingError("action must be BUY, SELL or HOLD")
+        if action == "SELL" and pin.symbol:
+            # A protective stop holds the shares at the broker; lift it so this sell can go.
+            self.cancel_protective_stops(pin.portfolio_id, pin.symbol.upper().strip())
         with self.Session.begin() as s:
             agent = self._agent(s, agent_id)
             if not agent.active:
@@ -506,6 +513,7 @@ class TradingCore:
                 qty=order.qty,
                 order_type=order.order_type,
                 limit_price=order.limit_price,
+                stop_price=order.stop_trigger,
             )
             broker = self.brokers[order.broker]
         try:
@@ -534,6 +542,59 @@ class TradingCore:
             self._audit(s, "system", "order_submitted", portfolio_id=o.portfolio_id,
                         ref=o.client_order_id, data={"broker_order_id": state.broker_order_id})
         self._sync_order(order_id)
+
+    # ------------------------------------------------------- protective stops
+    def protective_stops(self, portfolio_id: str, symbol: str | None = None) -> list[Order]:
+        with self.Session() as s:
+            return [o for o in self._open_orders(s, portfolio_id)
+                    if o.order_type == "stop" and o.side == "sell" and (symbol is None or o.symbol == symbol)]
+
+    @_serialized
+    def place_protective_stop(self, portfolio_id: str, symbol: str, qty, trigger, note: str = "") -> Order:
+        """Rest a stop-loss sell at the broker for shares the portfolio holds.
+
+        It only ever reduces risk, so it skips the entry checks, but it can't
+        sell more than is held and not already promised to another sell.
+        """
+        qty, trigger = D(qty), cents(D(trigger))
+        with self.Session.begin() as s:
+            p = self._portfolio(s, portfolio_id)
+            pos = s.scalar(select(Position).where(Position.portfolio_id == p.id, Position.symbol == symbol))
+            sellable = (pos.qty if pos else ZERO) - self._reserved_sell_qty(s, p.id, symbol)
+            if qty <= 0 or qty > sellable:
+                raise TradingError(f"can't protect {qty} {symbol}: {sellable} sellable")
+            if trigger <= 0:
+                raise TradingError("stop price must be positive")
+            prop = Proposal(agent_id=p.agent_id, portfolio_id=p.id, action="SELL", symbol=symbol, qty=qty,
+                            order_type="stop", stop_price=trigger, thesis=(note or "protective stop")[:4000],
+                            status=ProposalStatus.APPROVED.value, risk_report={"protective_stop": True},
+                            created_at=self.now())
+            s.add(prop)
+            s.flush()
+            order = Order(client_order_id="pending", proposal_id=prop.id, portfolio_id=p.id, agent_id=p.agent_id,
+                          broker=p.broker, symbol=symbol, side="sell", qty=qty, filled_qty=ZERO,
+                          order_type="stop", stop_trigger=trigger, reserved_cash=ZERO,
+                          status=OrderStatus.NEW.value, created_at=self.now(), updated_at=self.now())
+            s.add(order)
+            s.flush()
+            order.client_order_id = f"tc-{order.id}-{p.id}"[:64]
+            self._audit(s, p.agent_id, "protective_stop_placed", portfolio_id=p.id, ref=order.client_order_id,
+                        data={"symbol": symbol, "qty": str(qty), "stop": str(trigger), "note": note})
+            oid = order.id
+        self._send_order(oid)
+        with self.Session() as s:
+            return s.get(Order, oid)
+
+    @_serialized
+    def cancel_protective_stops(self, portfolio_id: str, symbol: str | None = None) -> int:
+        n = 0
+        for o in self.protective_stops(portfolio_id, symbol):
+            try:
+                self.cancel_order("owner", o.id)
+                n += 1
+            except TradingError as exc:
+                log.warning("could not cancel protective stop %s: %s", o.client_order_id, exc)
+        return n
 
     @_serialized
     def cancel_order(self, actor: str, order_id: int) -> Order:
@@ -868,3 +929,13 @@ def _opt(v):
 
 def _fail(name: str, detail: str) -> dict:
     return {"approved": False, "checks": [{"name": name, "ok": False, "detail": detail}]}
+
+
+def _add_missing_columns(engine) -> None:
+    """Tiny forward-only migration for columns added after a database was created."""
+    from sqlalchemy import inspect, text
+
+    cols = {c["name"] for c in inspect(engine).get_columns("orders")}
+    if "stop_trigger" not in cols:
+        with engine.begin() as conn:
+            conn.execute(text("ALTER TABLE orders ADD COLUMN stop_trigger VARCHAR(40)"))

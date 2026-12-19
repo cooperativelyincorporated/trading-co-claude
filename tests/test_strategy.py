@@ -181,3 +181,65 @@ def test_hard_loss_limit_sells_at_once():
     res = r.check_stops()
     sells = [a for a in res.actions if a["action"] == "SELL"]
     assert sells and sells[0]["status"] == "approved"
+
+
+def _rules(r):
+    r.cfg.max_loss_per_trade = Decimal("1")
+    r.cfg.hard_loss_per_trade = Decimal("2")
+
+
+def test_protective_stop_rests_at_broker_after_buy():
+    c, m, now, r = setup()
+    _rules(r)
+    r.run_once()
+    stops = c.protective_stops("claude-5k", "AAPL")
+    assert len(stops) == 1
+    pos = c.portfolio_view("claude-5k")["positions"][0]
+    qty, avg = Decimal(pos["qty"]), Decimal(pos["avg_cost"])
+    # Selling at the trigger loses about $2 (no more) after slippage and fees.
+    sell_px = c.costs.slipped_price("sell", stops[0].stop_trigger)
+    loss = (avg - sell_px) * qty
+    assert Decimal("1.90") <= loss <= Decimal("2.00")
+    # Not placed twice.
+    r.check_stops()
+    assert len(c.protective_stops("claude-5k", "AAPL")) == 1
+
+
+def test_broker_stop_fires_even_if_app_does_nothing():
+    c, m, now, r = setup()
+    _rules(r)
+    r.run_once()
+    trig = c.protective_stops("claude-5k", "AAPL")[0].stop_trigger
+    m.set("AAPL", trig - Decimal("0.01"), trig + Decimal("0.01"), at=now())
+    c.brokers["sim"].step()  # the broker sees the price; the strategy never runs
+    c.reconcile()
+    assert c.portfolio_view("claude-5k")["positions"] == []
+
+
+def test_app_sell_lifts_the_protective_stop_first():
+    c, m, now, r = setup()
+    _rules(r)
+    r.run_once()
+    entry = r._last_entry("claude-5k", "AAPL")
+    # Down about $1: the app's own loss limit sells, cancelling the broker stop.
+    pos = c.portfolio_view("claude-5k")["positions"][0]
+    px = Decimal(pos["avg_cost"]) - Decimal("1.05") / Decimal(pos["qty"])
+    m.set("AAPL", px, px + Decimal("0.02"), at=now())
+    res = r.check_stops()
+    assert any(a["action"] == "SELL" and a["status"] == "approved" for a in res.actions)
+    assert c.portfolio_view("claude-5k")["positions"] == []
+    assert c.protective_stops("claude-5k") == []
+
+
+def test_old_database_gets_new_column(tmp_path):
+    import sqlite3
+
+    from tradingco.config import Settings
+    from tradingco.core import TradingCore
+    db = tmp_path / "old.db"
+    con = sqlite3.connect(db)
+    con.execute("CREATE TABLE orders (id INTEGER PRIMARY KEY, client_order_id VARCHAR(64))")
+    con.commit(); con.close()
+    TradingCore(Settings(database_url=f"sqlite:///{db}"), StaticMarketData(), {"sim": SimulatorBroker(StaticMarketData())})
+    cols = [r[1] for r in sqlite3.connect(db).execute("PRAGMA table_info(orders)")]
+    assert "stop_trigger" in cols

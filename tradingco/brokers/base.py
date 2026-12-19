@@ -24,8 +24,9 @@ class OrderRequest:
     symbol: str
     side: str  # buy / sell
     qty: Decimal
-    order_type: str  # market / limit
+    order_type: str  # market / limit / stop
     limit_price: Decimal | None = None
+    stop_price: Decimal | None = None  # trigger for a stop order
 
 
 @dataclass(frozen=True)

@@ -108,6 +108,7 @@ class StrategyRunner:
         for pid in self.portfolios():
             res.actions.extend(self._manage_exits(pid, now))
             res.actions.extend(self._look_for_entries(pid, now))
+            res.actions.extend(self._ensure_protective_stops(pid))
         return res
 
     def check_stops(self) -> RunResult:
@@ -121,7 +122,36 @@ class StrategyRunner:
         res = RunResult("stop_check")
         for pid in self.portfolios():
             res.actions.extend(self._manage_exits(pid, now, stops_only=True))
+            res.actions.extend(self._ensure_protective_stops(pid))
         return res
+
+    def _ensure_protective_stops(self, pid: str) -> list[dict]:
+        """Keep a stop order resting at the broker for every holding, set where
+        selling would lose about hard_loss_per_trade. It still works if this app
+        is down; the app's own exit at max_loss_per_trade normally fires first."""
+        hard = self.cfg.hard_loss_per_trade
+        if hard is None:
+            return []
+        out = []
+        bps = self.core.costs.slippage_bps / Decimal("10000")
+        for pos in self.core.portfolio_view(pid)["positions"]:
+            sym, qty, avg = pos["symbol"], Decimal(pos["qty"]), Decimal(pos["avg_cost"])
+            existing = self.core.protective_stops(pid, sym)
+            if len(existing) == 1 and existing[0].qty == qty:
+                continue
+            if existing:
+                self.core.cancel_protective_stops(pid, sym)
+            trigger = ((avg - hard / qty) / (1 - bps)).quantize(Decimal("0.01"), rounding="ROUND_UP")
+            q = self.core.market.quote(sym)
+            if q is None or trigger <= 0 or trigger >= q.bid:
+                continue  # already past it: the loss-limit exit sells instead
+            try:
+                o = self.core.place_protective_stop(pid, sym, qty, trigger, note=f"hard stop: about -{hard} on {qty} {sym}")
+                out.append({"portfolio_id": pid, "action": "STOP", "symbol": sym, "qty": str(qty),
+                            "stop": str(trigger), "status": str(o.status)})
+            except Exception as exc:  # never let this stop the run
+                log.warning("protective stop for %s %s failed: %s", pid, sym, exc)
+        return out
 
     # ------------------------------------------------------------------
     def _manage_exits(self, pid: str, now: datetime, stops_only: bool = False) -> list[dict]:
@@ -136,8 +166,11 @@ class StrategyRunner:
             hard = self.cfg.hard_loss_per_trade
             qty, avg = Decimal(pos["qty"]), Decimal(pos["avg_cost"])
             unreal = (self.core.costs.slipped_price("sell", q.bid) - avg) * qty
+            soft = self.cfg.max_loss_per_trade
             if hard is not None and unreal <= -hard:
                 reason = f"hard loss limit: down {-unreal:.2f} (limit {hard})"
+            elif soft is not None and unreal <= -soft:
+                reason = f"loss limit: down {-unreal:.2f} (limit {soft})"
             elif entry is not None and entry.target_price and q.bid >= entry.target_price:
                 reason = f"target {entry.target_price} reached (bid {q.bid})"
             elif entry is not None and entry.stop_price and q.bid <= entry.stop_price:

@@ -104,6 +104,12 @@ class SimulatorBroker:
         px = q.ask if req.side == "buy" else q.bid
         if px <= 0:
             return
+        if req.order_type == "stop":
+            # Resting stop: becomes a market order once the price trades through it.
+            if req.side == "sell" and px > req.stop_price:
+                return
+            if req.side == "buy" and px < req.stop_price:
+                return
         if req.order_type == "limit":
             if req.side == "buy" and px > req.limit_price:
                 return

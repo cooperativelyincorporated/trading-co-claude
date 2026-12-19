@@ -201,6 +201,8 @@ class Order(Base):
     filled_qty: Mapped[Decimal] = mapped_column(DecimalString, default=Decimal("0"))
     order_type: Mapped[str] = mapped_column(String(10))
     limit_price: Mapped[Decimal | None] = mapped_column(DecimalString, nullable=True)
+    # Trigger price of a protective stop order (order_type "stop").
+    stop_trigger: Mapped[Decimal | None] = mapped_column(DecimalString, nullable=True)
     # Cash held back for an open buy (price estimate x remaining qty + fees).
     reserved_cash: Mapped[Decimal] = mapped_column(DecimalString, default=Decimal("0"))
     status: Mapped[OrderStatus] = mapped_column(String(20), default=OrderStatus.NEW)

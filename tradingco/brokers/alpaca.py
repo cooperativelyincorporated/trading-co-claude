@@ -139,6 +139,8 @@ class AlpacaBroker:
         }
         if req.order_type == "limit":
             body["limit_price"] = str(req.limit_price)
+        if req.order_type == "stop":
+            body["stop_price"] = str(req.stop_price)
         r = self.http.request("POST", "/v2/orders", json=body)
         if r.status_code == 422 and "client_order_id" in r.text.lower():
             # Already placed (e.g. a retry after a timeout): fetch it instead.
